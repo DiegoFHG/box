@@ -51,6 +51,7 @@ type RunInfo struct {
 	Profile string   `json:"profile"`
 	Net     string   `json:"net"`
 	Allow   []string `json:"allow,omitempty"`
+	KVM     bool     `json:"kvm,omitempty"`
 	Files   bool     `json:"files,omitempty"`
 	Kill    []string `json:"kill,omitempty"`
 	Name    string   `json:"name,omitempty"`

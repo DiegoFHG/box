@@ -38,6 +38,7 @@ type Options struct {
 	Args      []string
 	Container bool // an ordinary container instead of a function
 	Strict    bool
+	KVM       bool   // let gVisor use KVM
 	Code      string // the folder given with --code, and its image
 	CodeFile  string
 	Snapshot  bool   // start from a copy saved after loading
@@ -196,6 +197,7 @@ func parse(args []string, kind string) (*Options, error) {
 	fs.BoolVar(&o.Work, "work", false, "")
 	fs.StringVar(&o.Out, "out", "", "")
 	fs.BoolVar(&o.Strict, "strict", false, "")
+	fs.BoolVar(&o.KVM, "kvm", false, "")
 	fs.StringVar(&o.Net, "net", "", "")
 	fs.StringVar(&o.Net, "network", "", "")
 	fs.Var(&allow, "allow-net", "")
@@ -312,6 +314,9 @@ func parse(args []string, kind string) (*Options, error) {
 	memory, disk, limit = cmp.Or(memory, pol.Limits.Memory), cmp.Or(disk, pol.Limits.Disk), cmp.Or(limit, pol.Limits.Time)
 	dns = cmp.Or(dns, pol.Network.DNS, "1.1.1.1")
 	o.CPUs, o.PIDs = cmp.Or(o.CPUs, pol.Limits.CPUs), cmp.Or(o.PIDs, pol.Limits.PIDs)
+	if !set["kvm"] {
+		o.KVM = pol.KVM
+	}
 	if !set["trace-files"] {
 		o.TraceFiles = pol.Trace.Files
 	}

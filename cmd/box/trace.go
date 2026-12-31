@@ -169,6 +169,9 @@ func describe(id string, e protocol.Event, at time.Duration) string {
 			net = "only " + strings.Join(e.Run.Allow, ", ")
 		}
 		extra := ""
+		if e.Run.KVM {
+			extra += "  with KVM"
+		}
 		if len(e.Run.Join) > 0 {
 			extra += "  joined: " + strings.Join(e.Run.Join, ", ")
 		}

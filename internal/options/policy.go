@@ -33,6 +33,7 @@ type policy struct {
 	Trace struct {
 		Files bool `yaml:"files"`
 	} `yaml:"trace"`
+	KVM      bool      `yaml:"kvm"`
 	Kill     *[]string `yaml:"kill"`     // the complete list of rules that kill
 	Programs []string  `yaml:"programs"` // as with --only-program
 	Folders  any       `yaml:"folders"`

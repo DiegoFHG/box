@@ -271,6 +271,20 @@ Pure calculation runs as fast as in Docker. Programs that ask the kernel for a l
 - **Python**: compile the files while building your image (`python -m compileall`).
 - **Many small files**: keep them inside the sandbox and not in a shared folder, or pass them in as one archive.
 
+## With KVM
+    sudo box check                                 # says whether this server has KVM
+    sudo ./test/speed.sh                           # is it faster here? About a minute
+    box run --kvm --code ./my-function python:3.13-slim python3 app.py
+
+By default, gVisor catches the requests of programs with ordinary Linux features, which works on every server. With `--kvm` it uses the processor's virtualization for that. It is still the same gVisor: there is no second Linux to start, and all rules, limits and options work the same.
+
+- **When it helps.** gVisor's makers recommend it for physical servers only. Programs that ask the kernel for a lot can gain; pure calculation hardly changes. On a server that is itself a virtual machine it is often slower, and gVisor's makers advise against using it there in production. So measure first.
+- **Turning it on.** `--kvm` for one run, session, build or `box ready`, or `kvm: true` in the [policy file](#policy-files) for all, also those of AI apps. `--kvm=false` turns it off again for one run. If the server has no KVM, box says so and does not start the run.
+- **Copies.** Ready sandboxes, snapshots and saved sessions made with KVM are only used with it, and the other way round.
+- **Safety.** gVisor then talks to one more part of Linux, its KVM code, which has had security bugs of its own. gVisor opens it before the program starts, and cannot make more virtual machines later. While a sandbox runs, a tiny extra process of gVisor waits on the server as root (`runsc-fd-parking`). It only keeps KVM's handle until the sandbox ends, and is not connected to the sandbox.
+- `box trace` shows `with KVM` for these runs.
+- **Tested** only on an emulated AMD processor so far, and never for speed on a physical server.
+
 ## Networks between sandboxes
 Sandboxes that join the same network can reach each other by `--name`, on every port. Nobody else can, and joining gives no other access.
 
@@ -310,6 +324,7 @@ network:
   block: ["203.0.113.0/24"]   # always added to --block-net
 trace:
   files: false
+kvm: false                 # as with --kvm
 kill: [ptrace, lost-events]   # replaces the default list; launch-rate is the third
 programs: []               # as with --only-program
 ```
@@ -397,6 +412,8 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
     ./test/trace.sh                                               # histories, about 40 s
     ./test/ready.sh                                               # ready sandboxes, about 25 s
     ./test/memory.sh                                              # the memory library, about 40 s, downloads some images
+    ./test/kvm.sh                                                 # box with KVM, about 40 s, needs KVM and gcc
+    ./test/speed.sh                                               # not a test: compares the speed with and without KVM
     ./test/kill.sh                                                # bad and normal programs, about 55 s
     ./test/daily.sh                                               # services, folders, ports, policies, about 15 s
     ./test/join.sh                                                # networks between sandboxes, about 35 s

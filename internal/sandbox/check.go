@@ -73,6 +73,24 @@ func gvisorVersion() error {
 	return nil
 }
 
+// kvm tells whether gVisor can use KVM here. Making a virtual machine is the real test: the file can be there without a processor for it.
+func kvm() error {
+	const createVM = 0xae01 // KVM_CREATE_VM
+	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("this server has no /dev/kvm. box works without it: leave out --kvm, or kvm in the policy file")
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	vm, err := unix.IoctlRetInt(int(f.Fd()), createVM)
+	if err != nil {
+		return fmt.Errorf("/dev/kvm does not work: %w", err)
+	}
+	return unix.Close(vm)
+}
+
 func Check() (int, error) {
 	failed := 0
 	report := func(what string, err error) {
@@ -96,5 +114,10 @@ func Check() (int, error) {
 	}
 	report("containerd", err)
 	report("iptables", network.Iptables("-S", "FORWARD"))
+	if err := kvm(); err != nil {
+		fmt.Printf("optional KVM, for --kvm: %v\n", err)
+	} else {
+		fmt.Println("ok       KVM, for --kvm")
+	}
 	return failed, nil
 }

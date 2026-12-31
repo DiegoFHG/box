@@ -105,6 +105,8 @@ Options for run:
   --time DURATION           for example 30s, or 0 for no limit
   --allow RULE              do not kill for ptrace, lost-events or launch-rate
   --only-program PATH       kill if any other program is launched (repeatable)
+  --kvm                     let gVisor use KVM: can be faster on physical servers, often slower
+                            on virtual ones
   --image-memory            keep Alpine's own memory handling, which is slower here
   --trace-files             also record every file opened (slower)
 `

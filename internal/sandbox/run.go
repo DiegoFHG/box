@@ -53,6 +53,11 @@ func Run(o *options.Options) (code int, err error) {
 	if err := gvisorVersion(); err != nil {
 		return 125, err
 	}
+	if o.KVM {
+		if err := kvm(); err != nil {
+			return 125, fmt.Errorf("--kvm: %w", err)
+		}
+	}
 	if err := PackOptions(o); err != nil {
 		return 125, err
 	}
@@ -740,7 +745,7 @@ func pullImage(ctx context.Context, client *containerd.Client, name string) (con
 
 // begin writes the first line of the history, and with it takes the name.
 func begin(id string, o *options.Options, hist *history.Record) error {
-	info := &protocol.RunInfo{Image: o.Image, Args: o.Args, Profile: o.Profile(), Net: o.Net, Files: o.TraceFiles, Only: o.Programs, Name: o.Name, Join: o.Join}
+	info := &protocol.RunInfo{Image: o.Image, Args: o.Args, Profile: o.Profile(), Net: o.Net, KVM: o.KVM, Files: o.TraceFiles, Only: o.Programs, Name: o.Name, Join: o.Join}
 	for name, list := range options.RuleNames {
 		if o.Kill[list[0]] {
 			info.Kill = append(info.Kill, name)

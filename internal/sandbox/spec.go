@@ -44,8 +44,12 @@ func writeFiles(dir, id string, o *options.Options, n *network.Network) error {
 		hosts = strings.Replace(hosts, " "+id+"\n", " "+id+" "+o.Name+"\n", 1)
 	}
 	launcher := filepath.Join(launcherDir, id)
-	script := fmt.Sprintf("#!/bin/sh\nexec '%s' --platform=systrap --network=sandbox --net-raw=false --host-uds=none --overlay2=%s --pod-init-config='%s' \"$@\"\n",
-		filepath.Join(gvisorDir(), "runsc"), overlay, filepath.Join(dir, "trace.json"))
+	platform := "systrap" // works everywhere
+	if o.KVM {
+		platform = "kvm"
+	}
+	script := fmt.Sprintf("#!/bin/sh\nexec '%s' --platform=%s --network=sandbox --net-raw=false --host-uds=none --overlay2=%s --pod-init-config='%s' \"$@\"\n",
+		filepath.Join(gvisorDir(), "runsc"), platform, overlay, filepath.Join(dir, "trace.json"))
 	if !o.Container {
 		// Nothing has to be opened on the server later, so gVisor itself can do without root there.
 		script = strings.Replace(script, " --platform", " --directfs=false --platform", 1)
