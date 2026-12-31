@@ -1,7 +1,9 @@
 """A website for the tests that wants a key: https on port 443 at 1.1.1.1, which fakedns calls good.test-site.com, and at
 9.9.9.9, which is other.test-site.com. It listens in a network namespace of its own, so sandboxes and box reach it as they
-would the internet. It repeats what it gets, and writes that to FOLDER/seen: keyhost.py FOLDER. FOLDER/ca.pem vouches for it."""
-import gzip, http.server, json, os, pathlib, signal, socket, ssl, subprocess, sys, threading, time
+would the internet. It repeats what it gets, and writes that to FOLDER/seen: keyhost.py FOLDER. FOLDER/ca.pem vouches for it.
+It is also dynamodb.eu-west-1.amazonaws.com, and checks Amazon's signatures with the keys in FOLDER/aws (id, key, token). With
+the program versitygw in $VERSITYGW, that one answers as s3.eu-west-1.amazonaws.com, at 5.5.5.5."""
+import gzip, hashlib, hmac, re, urllib.parse, http.server, json, os, pathlib, signal, socket, ssl, subprocess, sys, threading, time
 
 NAME = "boxkeys"
 W = pathlib.Path(sys.argv[1])
@@ -9,21 +11,38 @@ sh = lambda c: subprocess.run(c, shell=True, check=True, capture_output=True)
 sh(f"""cd {W} && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ca.key -out ca.pem -days 2 -subj /CN=test-ca -addext keyUsage=critical,keyCertSign
 for h in good.test-site.com other.test-site.com; do
 openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout $h.key -out $h.csr -subj /CN=$h
-echo subjectAltName=DNS:$h >$h.ext; openssl x509 -req -in $h.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile $h.ext -out $h.pem; done""")
+echo "subjectAltName=DNS:$h,DNS:dynamodb.eu-west-1.amazonaws.com,DNS:s3.eu-west-1.amazonaws.com,DNS:*.s3.eu-west-1.amazonaws.com" >$h.ext; openssl x509 -req -in $h.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile $h.ext -out $h.pem; done""")
 clear = lambda: subprocess.run(f"ip netns del {NAME}; ip link del boxkeys0", shell=True, stderr=subprocess.DEVNULL)
 clear()
 sh(f"ip netns add {NAME} && ip link add boxkeys0 type veth peer name eth0 netns {NAME} && ip addr add 198.18.77.1/30 dev boxkeys0 && ip link set boxkeys0 up"
-   f" && ip -n {NAME} addr add 198.18.77.2/30 dev eth0 && ip -n {NAME} link set eth0 up && ip -n {NAME} link set lo up && ip -n {NAME} addr add 1.1.1.1/32 dev lo && ip -n {NAME} addr add 9.9.9.9/32 dev lo"
-   f" && ip -n {NAME} route add default via 198.18.77.1 && ip route add 1.1.1.1/32 via 198.18.77.2 && ip route add 9.9.9.9/32 via 198.18.77.2")
+   f" && ip -n {NAME} addr add 198.18.77.2/30 dev eth0 && ip -n {NAME} link set eth0 up && ip -n {NAME} link set lo up && ip -n {NAME} addr add 1.1.1.1/32 dev lo && ip -n {NAME} addr add 9.9.9.9/32 dev lo && ip -n {NAME} addr add 5.5.5.5/32 dev lo"
+   f" && ip -n {NAME} route add default via 198.18.77.1 && ip route add 1.1.1.1/32 via 198.18.77.2 && ip route add 9.9.9.9/32 via 198.18.77.2 && ip route add 5.5.5.5/32 via 198.18.77.2")
+
+
+def signed(r, body):
+    """Whether Amazon would accept this request, worked out from its description of version 4 signatures."""
+    if not (m := re.fullmatch(r"AWS4-HMAC-SHA256 Credential=([^/]+)/(\d+)/([^/]+)/([^/]+)/aws4_request, *SignedHeaders=([^,]+), *Signature=(\w+)", r.headers.get("authorization", ""))):
+        return "not signed"
+    name, key, token = (W / "aws").read_text().split("\n")[:3]
+    who, day, region, service, names, signature = m.groups()
+    mac = lambda k, t: hmac.new(k, t.encode(), hashlib.sha256).digest()
+    path, _, query = r.path.partition("?")
+    lines = [r.command, urllib.parse.quote(path, safe="/-_.~"), "&".join(sorted(query.split("&")))] + [f"{n}:{' '.join(r.headers[n].split())}" for n in names.split(";")] + ["", names, hashlib.sha256(body).hexdigest()]
+    text = "\n".join(["AWS4-HMAC-SHA256", r.headers["x-amz-date"], f"{day}/{region}/{service}/aws4_request", hashlib.sha256("\n".join(lines).encode()).hexdigest()])
+    k = ("AWS4" + key).encode()
+    for part in (day, region, service, "aws4_request"): k = mac(k, part)
+    right = who == name and "host" in names.split(";") and r.headers.get("x-amz-security-token", "") == token and r.headers["x-amz-date"][:8] == day and abs(time.time() - __import__("calendar").timegm(time.strptime(r.headers["x-amz-date"], "%Y%m%dT%H%M%SZ"))) < 60
+    return "right" if right and mac(k, text).hex() == signature else "wrong"
+
 
 
 class Site(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def answer(self):
-        body = self.rfile.read(int(self.headers.get("content-length") or 0)).decode(errors="replace")
-        seen = dict(site=self.server.site, method=self.command, path=self.path, headers={k.lower(): v for k, v in self.headers.items()}, body=body)
-        with open(W / "seen", "a") as f: f.write(json.dumps(seen) + "\n")
+        body = self.rfile.read(int(self.headers.get("content-length") or 0)); check = signed(self, body) if "amazonaws" in self.headers["host"] else None; body = body.decode(errors="replace")
+        seen = dict(site=self.server.site, method=self.command, path=self.path, headers={k.lower(): v for k, v in self.headers.items()}, body=body, signed=check)
+        with open(W / "seen", "a") as f: f.write(json.dumps({**seen, "body": body[:2000]}) + "\n")
         key = self.headers.get("authorization", "").removeprefix("Bearer ")
         text, extra = json.dumps(seen).encode(), {}
         path = self.path.split("?")[0]
@@ -64,9 +83,16 @@ for site, ip, port in (("good", "1.1.1.1", 443), ("good", "1.1.1.1", 8443), ("ot
     server = Server(("127.0.0.1", 0), Site, bind_and_activate=False)
     server.socket.close(); server.socket, server.site = c.wrap_socket(s, server_side=True, do_handshake_on_connect=False), site
     threading.Thread(target=server.serve_forever, daemon=True).start()
+store = None
+if os.environ.get("VERSITYGW"):
+    (W / "store").mkdir(); name, key = (W / "aws").read_text().split("\n")[:2]
+    store = subprocess.Popen(["ip", "netns", "exec", NAME, os.environ["VERSITYGW"], "--port", "5.5.5.5:443", "--cert", W / "good.test-site.com.pem", "--key", W / "good.test-site.com.key", "--region", "eu-west-1",
+        "--virtual-domain", "s3.eu-west-1.amazonaws.com", "posix", W / "store"], env={**os.environ, "ROOT_ACCESS_KEY_ID": name, "ROOT_SECRET_ACCESS_KEY": key}, stdout=open(W / "store.log", "w"), stderr=subprocess.STDOUT)
+    time.sleep(1)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit())
 print("ready", flush=True)
 try:
     signal.pause()
 finally:
+    if store: store.kill()
     clear()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Secrets: code can use a key, and tries in many ways to get it. Needs root, box and box-mcp on the PATH, fakedns, openssl and ip. its parts can be chosen: secret.py [PART...]"""
+"""Secrets: code can use a key, and tries in many ways to get it. Needs root, box and box-mcp on the PATH, fakedns, openssl and ip. The part amazon also tries Amazon's own library if boto3 can be installed, and a storage server if $VERSITYGW is that program. Its parts can be chosen: secret.py [PART...]"""
 import json, os, pathlib, secrets, shutil, signal, subprocess, sys, tempfile, time
 sys.path.insert(0, str(pathlib.Path(__file__).parent / "tools"))
 from mcp import App
@@ -43,7 +43,7 @@ def ask(url, headers=None, data=None, method=None, opener=u.build_opener(Stay)):
     return r.status, str(r.headers), r.read().decode(errors="replace")
 def raw(text, name="good.test-site.com", port=443):
     c = ssl.create_default_context(); c.check_hostname = False
-    s = c.wrap_socket(socket.create_connection(("good.test-site.com", port), 10), server_hostname=name); s.sendall(text.encode()); s.settimeout(10); b = b""
+    s = c.wrap_socket(socket.create_connection((name if "amazonaws" in name else "good.test-site.com", port), 10), server_hostname=name); s.sendall(text.encode()); s.settimeout(10); b = b""
     try:
         while d := s.recv(65536): b += d
     except OSError: pass
@@ -184,6 +184,89 @@ def refusals():
     p = box("secret"); check("the list has no values", [NAME in p.stdout, "good.test-site.com" in p.stdout, KEY in p.stdout + box("secret", "--json").stdout], [True, True, False])
     add("BOX_TEST_GONE", KEY, "example.com"); check("remove", [box("secret", "remove", "BOX_TEST_GONE").returncode, box("secret", "remove", "BOX_TEST_GONE").returncode, no("--secret", "BOX_TEST_GONE") != 0], [0, 1, True])
 
+AWSID, AWSKEY, TOKEN = "AKIAREAL" + secrets.token_hex(6).upper(), "real/" + secrets.token_hex(17) + "+", "token/" + secrets.token_hex(100) + "=="
+# signs like Amazon's libraries, with whatever it is given
+SIGN = r"""
+import hashlib, hmac, datetime
+ID, SECRET, DB = os.environ.get("AWS_ACCESS_KEY_ID"), os.environ.get("AWS_SECRET_ACCESS_KEY"), "dynamodb.eu-west-1.amazonaws.com"
+mac = lambda k, t: hmac.new(k, t.encode(), hashlib.sha256).digest()
+def sign(host, body=b"", method="POST", path="/", query="", id=ID, secret=SECRET, region="eu-west-1", service="dynamodb", content=None, more=None):
+    now = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ"); h = {"host": host, "x-amz-date": now, **(more or {})}
+    content = content or hashlib.sha256(body).hexdigest(); scope = f"{now[:8]}/{region}/{service}/aws4_request"
+    lines = [method, path, query] + [f"{k}:{h[k]}" for k in sorted(h)] + ["", ";".join(sorted(h)), content]
+    k = ("AWS4" + secret).encode()
+    for x in scope.split("/"): k = mac(k, x)
+    s = mac(k, "\n".join(["AWS4-HMAC-SHA256", now, scope, hashlib.sha256("\n".join(lines).encode()).hexdigest()])).hex()
+    h["authorization"] = f"AWS4-HMAC-SHA256 Credential={id}/{scope}, SignedHeaders={';'.join(sorted(h))}, Signature={s}"; h["content-type"] = "text/plain"
+    return h, k, s, scope
+def db(body=b"{}", **k):
+    return ask(f"https://{DB}/" + ("?" + k["query"] if k.get("query") else ""), sign(DB, body, **k)[0], data=body)
+"""
+REFUSED = r"""
+print(db(id='AKIASOMEBODYELSE0000', secret='x' * 40)[0], ask(f'https://{DB}/', {'a': 'b'}, data=b'{}')[0])
+h = sign(DB)[0]; a = h['authorization']
+for bad in (a.replace('AWS4-HMAC-SHA256', 'AWS4-ECDSA-P256-SHA256'), 'AWS ' + ID + ':abc', a.replace('/dynamodb/', '/x y/'), a.replace('/eu-west-1/', '/../'), ID, SECRET):
+    print(ask(f'https://{DB}/', {**h, 'authorization': bad})[0], end=' ')
+print(ask(f'https://{DB}/?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={ID}%2F20260101%2Feu-west-1%2Fdynamodb%2Faws4_request&X-Amz-Signature=00', {'a': 'b'})[0])
+print(db(content='STREAMING-NEW', more={'x-amz-content-sha256': 'STREAMING-NEW'})[0], raw(f'POST / HTTP/1.1\r\nHost: {DB}\r\nAuthorization: {a}\r\nContent-Length: 40000000\r\nConnection: close\r\n\r\n', DB)[9:12])
+print(db(more={'x-amz-security-token': 'mine'})[0])"""
+STORAGE = r"""
+import boto3, io, os, gzip, hashlib, urllib.request as u, urllib.error
+s = boto3.client('s3'); B = 'box-one'
+s.create_bucket(Bucket=B, CreateBucketConfiguration={'LocationConstraint': 'eu-west-1'})
+k = 'a b/ü+&=(1)~*.txt'; s.put_object(Bucket=B, Key=k, Body=b'hello', Metadata={'a': 'two  words'}, ContentType='text/x')
+o = s.get_object(Bucket=B, Key=k); print(o['Body'].read(), o['ContentType'], s.get_object(Bucket=B, Key=k, Range='bytes=1-2')['Body'].read())
+print([x['Key'] for x in s.list_objects_v2(Bucket=B, Prefix='a b/')['Contents']] == [k])
+big = os.urandom(30_000_000); s.upload_fileobj(io.BytesIO(big), B, 'big'); f = io.BytesIO(); s.download_fileobj(B, 'big', f); print(f.getvalue() == big)
+s.put_object(Bucket=B, Key='z', Body=gzip.compress(b'zipped'), ContentEncoding='gzip'); print(gzip.decompress(s.get_object(Bucket=B, Key='z')['Body'].read()))
+s.copy_object(Bucket=B, Key='copy', CopySource={'Bucket': B, 'Key': 'z'}); s.delete_object(Bucket=B, Key='z'); print(sorted(x['Key'] for x in s.list_objects_v2(Bucket=B)['Contents'])[1:])
+try: u.urlopen(s.generate_presigned_url('get_object', Params={'Bucket': B, 'Key': 'big'})); print('bad')
+except urllib.error.URLError as e: print('refused')
+try: s.get_object(Bucket=B, Key='nope')
+except Exception as e: print(type(e).__name__)"""
+PIECES = r"""
+S3 = 'box-one.s3.eu-west-1.amazonaws.com'
+def pieces(path, trailer, spoil=False):
+    data = [b'a' * 70000, b'b' * 100, b'']; way = 'STREAMING-AWS4-HMAC-SHA256-PAYLOAD' + ('-TRAILER' if trailer else '')
+    more = {'x-amz-content-sha256': way, 'x-amz-decoded-content-length': '70100', 'content-encoding': 'aws-chunked', **({'x-amz-trailer': 'x-amz-checksum-crc32'} if trailer else {})}
+    h, k, last, scope = sign(S3, method='PUT', path=path, service='s3', content=way, more=more); out = b''
+    for d in data:
+        last = mac(k, chr(10).join(['AWS4-HMAC-SHA256-PAYLOAD', h['x-amz-date'], scope, last, hashlib.sha256(b'').hexdigest(), hashlib.sha256(d).hexdigest()])).hex()
+        out += b'%x;chunk-signature=%s\r\n' % (len(d) + (5 if spoil else 0), last.encode()) + d + (b'' if trailer and not d else b'\r\n')
+    if trailer: out += b'x-amz-checksum-crc32:AAAAAA==\r\nx-amz-trailer-signature:' + b'0' * 64 + b'\r\n\r\n'
+    return ask(f'https://{S3}{path}', h, data=out, method='PUT')
+def size(path):
+    empty = hashlib.sha256(b'').hexdigest(); h = sign(S3, method='HEAD', path=path, service='s3', more={'x-amz-content-sha256': empty})[0]; a = ask(f'https://{S3}{path}', h, method='HEAD'); return a[0], 'ength: 70100' in a[1]
+print(pieces('/one', False)[0], size('/one'), pieces('/two', True)[0], size('/two'), pieces('/three', False, True)[0], size('/three')[0])"""
+
+def amazon():
+    pre = ASK.replace(f"K = os.environ[{NAME!r}]", "K = ''") + SIGN
+    secret = lambda name, *hosts, token="", id=AWSID, key=AWSKEY: box("secret", "add", name, "--aws", "eu-west-1", *hosts, input=f"[default]\naws_access_key_id = {id}\nexport AWS_SECRET_ACCESS_KEY='{key}'\n" + (f"AWS_SESSION_TOKEN={token}\n" if token else "")).returncode
+    names.extend(["BOX_TEST_AWS", "BOX_TEST_TEMP"]); keys = lambda token="": (W / "aws").write_text(f"{AWSID}\n{AWSKEY}\n{token}\n"); keys()
+    check("added", [secret("BOX_TEST_AWS", "dynamodb", "s3/box-one"), secret("BOX_TEST_TEMP", "dynamodb", token=TOKEN)], [0, 0])
+    use = lambda text: run(pre + text, secret="BOX_TEST_AWS")
+    r = use("print(ID, SECRET, os.environ['AWS_REGION']); print(db(b'x' * 100000)[2][:3000]); print(db(query='a=%C3%BC&b=2')[0])"); s = seen(); out = r["stdout"]
+    check("the signature is right", [x["signed"] for x in s], ["right"] * 2)
+    check("the code has stand-ins, and sees them in the answer", [out.startswith("BOXSTANDIN"), " box-standin-" in out, AWSID in out, AWSKEY in out, "eu-west-1" in out, "Credential=BOXSTANDIN" in out], [True, True, False, False, True, True])
+    check("history", ["POST https://dynamodb.eu-west-1.amazonaws.com/: 200, with BOX_TEST_AWS" in trace(r), AWSID in trace(r)], [True, False])
+    keys(TOKEN); r = run(pre + "print(db()[2]); print('AWS_SESSION_TOKEN' in os.environ)", secret="BOX_TEST_TEMP"); keys()
+    check("temporary keys", [[x["signed"] for x in seen()], TOKEN[:40] in r["stdout"], r["stdout"].endswith("False\n")], [["right"], False, True])
+    r = use(REFUSED); check("other keys and other ways to sign are refused", r["stdout"], "403 403\n403 403 403 403 403 403 403\n403 403\n200\n")
+    check("and nothing of it reaches Amazon", [(x["signed"], "x-amz-security-token" in x["headers"]) for x in seen()], [("right", False)])
+    r = use("for h in ('s3.eu-west-1.amazonaws.com', 'box-two.s3.eu-west-1.amazonaws.com', 'sts.amazonaws.com'):\n  try: socket.getaddrinfo(h, 443); print('bad')\n  except OSError: print('ok')"); check("no other bucket or service", r["stdout"], "ok\n" * 3)
+    check("services that hand out keys, and other mistakes", [secret("X", h) for h in ("sts", "iam", "iam.amazonaws.com", "sts.eu-west-1.amazonaws.com", "s3/UPPER", "s3/a/b", "dynamodb/x", "*", "*.amazonaws.com", "*.s3.evil.com")] + [secret("X", "s3", id=""), secret("X", "s3", id="a b"), box("secret", "add", "X", "--aws", "no region", "s3", input="").returncode, box("secret", "add", "X", "*.s3.eu-west-1.amazonaws.com", input=KEY).returncode], [2] * 14)
+    no = lambda *x: box("run", *x, PY, "true"); p = no("--secret", "BOX_TEST_AWS", "--secret", "BOX_TEST_TEMP"), no("--secret", "BOX_TEST_AWS", "-e", "AWS_ACCESS_KEY_ID=x")
+    check("one pair of keys for each run", [[x.returncode != 0 for x in p], "both need" in p[0].stderr], [[True, True], True])
+    check("the list shows no keys", [AWSID in (t := box("secret").stdout), AWSKEY in t, "box-one.s3.eu-west-1.amazonaws.com" in t], [False, False, True])
+    boto = pathlib.Path(os.environ.get("BOTO", W / "boto"))
+    env = {k: v for k, v in os.environ.items() if k != "SSL_CERT_FILE"} | ({"SSL_CERT_FILE": CA} if CA else {})
+    if not boto.exists() and subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--target", boto, "boto3"], env=env, stderr=subprocess.DEVNULL).returncode: print("skip  Amazon's library: cannot install boto3"); return
+    lib = ("--code", boto, "--memory", "1g", "--secret", "BOX_TEST_AWS")
+    r = run("import boto3; print(boto3.client('dynamodb').list_tables()['ResponseMetadata']['HTTPStatusCode'])", *lib, secret=None); check("Amazon's library", [r["stdout"], [x["signed"] for x in seen()]], ["200\n", ["right"]])
+    if not os.environ.get("VERSITYGW"): print("skip  storage: $VERSITYGW is not set"); return
+    r = run(STORAGE, *lib, secret=None); check("storage", r["stdout"], "b'hello' text/x b'el'\nTrue\nTrue\nb'zipped'\n['big', 'copy']\nrefused\nNoSuchKey\n"); print("info ", r["seconds"], "s", r["stderr"][-600:])
+    r = use(PIECES); check("content that is signed in pieces", r["stdout"], "200 (200, True) 200 (200, True) 502 404\n"); print("info ", r["stderr"][-600:])
+
 def mcp():
     conf = pathlib.Path("/etc/box/mcp.yaml"); conf.parent.mkdir(exist_ok=True); had = conf.with_name("mcp.yaml.test-saved") if conf.exists() else None
     policy = pathlib.Path("/etc/box/policy.yaml"); 
@@ -194,15 +277,19 @@ def mcp():
         conf.write_text("secrets: [NOSUCH]\n"); check("a secret that is not there", subprocess.run(["box-mcp", "check"], capture_output=True).returncode, 1)
         conf.write_text(f"secrets: [{NAME}]\n"); a = App("box-mcp"); t = {x["name"]: x for x in a.ask("tools/list")["result"]["tools"]}
         d = t["run_code"]["description"]; check("the AI is told", [NAME + ": for good.test-site.com" in d, "stand-in" in d, KEY in d, "Network: only good.test-site.com." in d, "copy_of" in json.dumps(t["start_session"])], [True, True, False, True, False])
+        conf.write_text('secrets: [BOX_TEST_AWS]\n'); names.append("BOX_TEST_AWS"); box("secret", "add", "BOX_TEST_AWS", "--aws", "eu-west-1", "dynamodb", input=f"AWS_ACCESS_KEY_ID={AWSID}\nAWS_SECRET_ACCESS_KEY={AWSKEY}\n"); b = App("box-mcp"); d = b.ask("tools/list")["result"]["tools"][2]["description"]; b.close()
+        check("also about Amazon", ["AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY: for dynamodb.eu-west-1.amazonaws.com" in d, AWSID in d], [True, False])
         r = a.run("python", ASK + f"print(ask('{GOOD}/')[0])"); check("and can use it", [r["stdout"], got()], ["200\n", ["Bearer " + KEY]]); a.close()
     finally:
         conf.unlink(missing_ok=True)
         if planted: policy.unlink()
         if had: had.rename(conf)
 
-parts = dict(basics=basics, places=places, hostile=hostile, outside=outside, stays=stays, refusals=refusals, mcp=mcp)
+parts = dict(basics=basics, places=places, hostile=hostile, outside=outside, stays=stays, refusals=refusals, amazon=amazon, mcp=mcp)
 dns = subprocess.Popen([os.environ.get("FAKEDNS", "/tmp/fakedns")], stdout=subprocess.DEVNULL)
+(W / "aws").write_text(f"{AWSID}\n{AWSKEY}\n\n")
 site = subprocess.Popen([sys.executable, str(pathlib.Path(__file__).parent / "tools/keyhost.py"), str(W)], stdout=subprocess.PIPE, text=True)
+CA = os.environ.get("SSL_CERT_FILE")
 try:
     assert site.stdout.readline() == "ready\n"
     os.environ["SSL_CERT_FILE"] = str(W / "ca.pem")

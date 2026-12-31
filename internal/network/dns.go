@@ -147,6 +147,24 @@ func (r *resolver) known(a net.Addr) bool {
 	return err == nil && ap.Addr().Unmap() == r.client
 }
 
+// toGateway also knows names like *.example.com, which stand for all below them.
+func (r *resolver) toGateway(name string) bool {
+	if r.gateway[name] {
+		return true
+	}
+	for rest := name; len(r.gateway) > 0; {
+		_, after, more := strings.Cut(rest, ".")
+		if !more {
+			break
+		}
+		if r.gateway["*."+after] {
+			return true
+		}
+		rest = after
+	}
+	return false
+}
+
 func (r *resolver) limited(name string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -235,10 +253,10 @@ func (r *resolver) answer(pkt []byte, max int) []byte {
 		ip, isMember = r.member(name)
 	}
 	switch {
-	case r.gateway[name] && q.Type == dm.TypeA: // does not count for the limit: nobody else is asked
+	case r.toGateway(name) && q.Type == dm.TypeA: // does not count for the limit: nobody else is asked
 		res.Answers = []dm.Resource{{Header: dm.ResourceHeader{Name: q.Name, Class: dm.ClassINET, TTL: 60}, Body: &dm.AResource{A: r.host.As4()}}}
 		return reply(dm.RCodeSuccess, "through box, which adds the secret")
-	case r.gateway[name] && q.Type == dm.TypeAAAA:
+	case r.toGateway(name) && q.Type == dm.TypeAAAA:
 		return reply(dm.RCodeSuccess, "no IPv6")
 	case r.limited(name):
 		return reply(dm.RCodeRefused, "refused: too many lookups")

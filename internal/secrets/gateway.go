@@ -63,7 +63,8 @@ type Config struct {
 // Swap is a secret, and what the sandbox has in its place.
 type Swap struct {
 	Secret
-	Standin string
+	Standin   string
+	StandinID string // for Amazon
 }
 
 // Note is one request, for the history.
@@ -85,14 +86,27 @@ func NewStandin(value string) string {
 	return text
 }
 
+// NewSwap makes the stand-ins for one run.
+func NewSwap(s *Secret) Swap {
+	w := Swap{Secret: *s, Standin: NewStandin(s.Value)}
+	if s.AWS != nil {
+		w.StandinID = newStandinID(s.AWS.ID)
+	}
+	return w
+}
+
 // NewAuthority makes a certificate authority for one sandbox. It can vouch only for these hosts.
 func NewAuthority(names []string) (cert, key []byte, err error) {
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, err
 	}
+	var parents []string // a name here also stands for all below it
+	for _, n := range names {
+		parents = append(parents, strings.TrimPrefix(n, "*."))
+	}
 	t := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: "box, for this sandbox only"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(1, 0, 0),
-		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign, PermittedDNSDomainsCritical: true, PermittedDNSDomains: names}
+		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign, PermittedDNSDomainsCritical: true, PermittedDNSDomains: parents}
 	if cert, err = x509.CreateCertificate(rand.Reader, t, t, k.Public(), k); err != nil {
 		return nil, nil, err
 	}
@@ -111,10 +125,12 @@ func serial() *big.Int {
 
 type gateway struct {
 	Config
-	certs map[string]*tls.Certificate
+	ca    *x509.Certificate
+	caKey any
 	proxy *httputil.ReverseProxy
 
 	mu    sync.Mutex
+	certs map[string]*tls.Certificate
 	notes *json.Encoder
 }
 
@@ -157,8 +173,8 @@ func Serve() error {
 		FlushInterval:  -1,
 		ErrorLog:       log.New(io.Discard, "", 0),
 		ErrorHandler:   g.failed,
-		Transport: &http.Transport{DialContext: g.dial, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: true,
-			DisableCompression: true, MaxIdleConnsPerHost: 8, IdleConnTimeout: 60 * time.Second, TLSHandshakeTimeout: 10 * time.Second, MaxResponseHeaderBytes: 1 << 20},
+		Transport: &transport{RoundTripper: &http.Transport{DialContext: g.dial, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: true,
+			DisableCompression: true, MaxIdleConnsPerHost: 8, IdleConnTimeout: 60 * time.Second, TLSHandshakeTimeout: 10 * time.Second, MaxResponseHeaderBytes: 1 << 20}},
 	}
 	slots := make(chan struct{}, maxConnections)
 	for i, l := range listeners {
@@ -196,49 +212,49 @@ func (l *limited) Accept() (net.Conn, error) {
 
 func (c *limitedConn) Close() error { defer c.done(); return c.Conn.Close() }
 
-// vouch makes a certificate for every host.
-func (g *gateway) vouch() error {
-	ca, err := x509.ParseCertificate(g.Cert)
-	if err != nil {
-		return err
-	}
-	key, err := x509.ParsePKCS8PrivateKey(g.Key)
-	if err != nil {
-		return err
-	}
+// vouch gets ready to make certificates for the hosts.
+func (g *gateway) vouch() (err error) {
 	g.certs = map[string]*tls.Certificate{}
-	for _, s := range g.Secrets {
-		for _, h := range s.Hosts {
-			if g.certs[h.Name] != nil {
-				continue
-			}
-			k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-			if err != nil {
-				return err
-			}
-			t := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: "box"}, DNSNames: []string{h.Name}, NotBefore: ca.NotBefore, NotAfter: ca.NotAfter,
-				KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
-			b, err := x509.CreateCertificate(rand.Reader, t, ca, k.Public(), key)
-			if err != nil {
-				return err
-			}
-			g.certs[h.Name] = &tls.Certificate{Certificate: [][]byte{b}, PrivateKey: k}
-		}
+	if g.ca, err = x509.ParseCertificate(g.Cert); err != nil {
+		return err
 	}
-	return nil
+	g.caKey, err = x509.ParsePKCS8PrivateKey(g.Key)
+	return err
 }
 
 func (g *gateway) certificate(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
-	if c := g.certs[strings.ToLower(h.ServerName)]; c != nil {
+	name := strings.ToLower(h.ServerName)
+	if !hostRule.MatchString(name) || len(name) > 253 || !slices.ContainsFunc(g.Secrets, func(s Swap) bool {
+		return slices.ContainsFunc(s.Hosts, func(h Host) bool { return h.Matches(name, h.Port) })
+	}) {
+		return nil, errors.New("not a host of a secret")
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if c := g.certs[name]; c != nil {
 		return c, nil
 	}
-	return nil, errors.New("not a host of a secret")
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	t := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: "box"}, DNSNames: []string{name}, NotBefore: g.ca.NotBefore, NotAfter: g.ca.NotAfter,
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
+	b, err := x509.CreateCertificate(rand.Reader, t, g.ca, k.Public(), g.caKey)
+	if err != nil {
+		return nil, err
+	}
+	if len(g.certs) > 1000 {
+		clear(g.certs)
+	}
+	g.certs[name] = &tls.Certificate{Certificate: [][]byte{b}, PrivateKey: k}
+	return g.certs[name], nil
 }
 
 // swaps are the secrets for one host.
 func (g *gateway) swaps(h Host) (list []*Swap) {
 	for i := range g.Secrets {
-		if slices.Contains(g.Secrets[i].Hosts, h) {
+		if slices.ContainsFunc(g.Secrets[i].Hosts, func(s Host) bool { return s.Matches(h.Name, h.Port) }) {
 			list = append(list, &g.Secrets[i])
 		}
 	}
@@ -289,17 +305,27 @@ func (f final) Unwrap() http.ResponseWriter { return f.ResponseWriter }
 
 func targetOf(r *http.Request) *target { return r.Context().Value(targetKey{}).(*target) }
 
+// sent tells whether a key itself goes to this host, and could come back.
+func (t *target) sent() bool {
+	return slices.ContainsFunc(t.swaps, func(s *Swap) bool { return s.AWS == nil })
+}
+
 func (g *gateway) rewrite(p *httputil.ProxyRequest) {
 	t, out := targetOf(p.In), p.Out
 	out.URL.Scheme, out.URL.Host, out.Host = "https", t.host.String(), t.host.Name
 	if t.host.Port != 443 {
 		out.Host = t.host.String()
 	}
-	for _, n := range []string{"Range", "If-Range"} { // pieces of an answer could hide a key
-		out.Header.Del(n)
+	if t.sent() {
+		for _, n := range []string{"Range", "If-Range"} { // pieces of an answer could hide a key
+			out.Header.Del(n)
+		}
+		out.Header.Set("Accept-Encoding", "identity") // so can compression
 	}
-	out.Header.Set("Accept-Encoding", "identity") // so can compression
 	for _, s := range t.swaps {
+		if s.AWS != nil {
+			continue // see transport
+		}
 		found := false
 		where := s.Headers
 		if len(where) == 0 && len(s.Query) == 0 && !s.Path {
@@ -356,25 +382,41 @@ func swapHeader(v, from, to string) string {
 	return strings.ReplaceAll(v, from, to)
 }
 
+type pair struct{ real, standin string }
+
+// pairs are all texts that must not come back.
+func (t *target) pairs() (all []pair) {
+	for _, s := range t.swaps {
+		all = append(all, pair{s.Value, s.Standin})
+		if s.AWS != nil {
+			all = append(all, pair{s.AWS.ID, s.StandinID})
+			if s.AWS.Token != "" {
+				all = append(all, pair{s.AWS.Token, strings.Repeat("x", len(s.AWS.Token))})
+			}
+		}
+	}
+	return all
+}
+
 // clean takes the keys out of an answer, in case the host repeats what it was sent.
 func (g *gateway) clean(r *http.Response) error {
 	t := targetOf(r.Request)
-	if e := r.Header.Get("Content-Encoding"); e != "" && !strings.EqualFold(e, "identity") {
+	if e := r.Header.Get("Content-Encoding"); t.sent() && e != "" && !strings.EqualFold(e, "identity") {
 		return errors.New("the host sent a compressed answer, which box cannot check for the key")
 	}
 	if r.StatusCode == http.StatusSwitchingProtocols {
 		return errors.New("the host changed the protocol")
 	}
-	for _, s := range t.swaps {
+	for _, s := range t.pairs() {
 		inHeaders := func(h http.Header) {
 			for _, values := range h {
 				for i, v := range values {
-					values[i] = strings.ReplaceAll(v, s.Value, s.Standin)
+					values[i] = strings.ReplaceAll(v, s.real, s.standin)
 				}
 			}
 		}
 		inHeaders(r.Header)
-		r.Body = &cleaner{from: r.Body, find: []byte(s.Value), put: []byte(s.Standin), end: func() { inHeaders(r.Trailer) }} // those come last
+		r.Body = &cleaner{from: r.Body, find: []byte(s.real), put: []byte(s.standin), end: func() { inHeaders(r.Trailer) }} // those come last
 	}
 	text := strconv.Itoa(r.StatusCode)
 	if len(t.used) > 0 {
@@ -388,6 +430,12 @@ func (g *gateway) clean(r *http.Response) error {
 }
 
 func (g *gateway) failed(w http.ResponseWriter, r *http.Request, err error) {
+	var no refusal
+	if errors.As(err, &no) {
+		g.note(r, "refused: "+err.Error())
+		http.Error(w, "box: "+err.Error(), http.StatusForbidden)
+		return
+	}
 	if r.Context().Err() == nil {
 		g.note(r, "failed: "+err.Error())
 	}

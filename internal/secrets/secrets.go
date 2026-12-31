@@ -36,6 +36,12 @@ type Host struct {
 
 func (h Host) String() string { return h.Name + ":" + strconv.Itoa(int(h.Port)) }
 
+// Matches also knows names that begin with a star, for the buckets of one storage service.
+func (h Host) Matches(name string, port uint16) bool {
+	rest, many := strings.CutPrefix(h.Name, "*")
+	return h.Port == port && (h.Name == name || many && len(name) > len(rest) && strings.HasSuffix(name, rest))
+}
+
 // Secret is one key. Name is also the variable that holds the stand-in inside.
 type Secret struct {
 	Name    string    `json:"name"`
@@ -44,6 +50,7 @@ type Secret struct {
 	Headers []string  `json:"headers,omitempty"` // instead of the usual ones
 	Query   []string  `json:"query,omitempty"`
 	Path    bool      `json:"path,omitempty"`
+	AWS     *AWS      `json:"aws,omitempty"`
 	Time    time.Time `json:"time"`
 }
 
@@ -86,6 +93,14 @@ func (s *Secret) check() error {
 		if c < '!' || c > '~' {
 			return errors.New("a secret has only letters, digits and signs, without spaces or line breaks")
 		}
+	}
+	for _, h := range s.Hosts {
+		if strings.HasPrefix(h.Name, "*") && (s.AWS == nil || !manyBuckets.MatchString(h.Name)) {
+			return fmt.Errorf("%q: use a full host name", h.Name)
+		}
+	}
+	if s.AWS != nil {
+		return s.checkAWS()
 	}
 	for _, h := range s.Headers {
 		if !headerRule.MatchString(h) || slices.ContainsFunc([]string{"Host", "Content-Length", "Transfer-Encoding", "Connection"}, func(n string) bool { return strings.EqualFold(n, h) }) {
@@ -171,6 +186,14 @@ func Remove(name string) error {
 	return err
 }
 
+// Variables are what the sandbox gets for this secret, besides the region.
+func (s *Secret) Variables() []string {
+	if s.AWS != nil {
+		return []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+	}
+	return []string{s.Name}
+}
+
 // Names are the hosts for people, with the port only if it is an unusual one.
 func (s *Secret) Names() (names []string) {
 	for _, h := range s.Hosts {
@@ -181,6 +204,9 @@ func (s *Secret) Names() (names []string) {
 
 // Where says in words where the key is put.
 func (s *Secret) Where() string {
+	if s.AWS != nil {
+		return "signature"
+	}
 	var parts []string
 	if len(s.Headers) > 0 {
 		parts = append(parts, "header "+strings.Join(s.Headers, " or "))

@@ -87,6 +87,10 @@ func (s *server) describe() string {
 		if i == 0 {
 			b.WriteString("\nKeys: these variables hold a stand-in for a key that you and the code cannot see. Use it like the real key, over https; it is replaced on the way out, and only for these hosts and places.")
 		}
+		if k.AWS != nil {
+			fmt.Fprintf(&b, "\n- %s: for %s. Amazon's libraries find them by themselves, with the region %s", strings.Join(k.Variables(), " and "), strings.Join(k.Names(), ", "), k.AWS.Region)
+			continue
+		}
 		fmt.Fprintf(&b, "\n- %s: for %s, in the %s", k.Name, strings.Join(k.Names(), ", "), k.Where())
 	}
 	return b.String()

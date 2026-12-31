@@ -119,7 +119,21 @@ Inside, the variable `EXAMPLE_API_KEY` holds a stand-in: random text, new for ea
 What it does not do:
 - The code can still use the key for all that the API allows, as long as it runs. Give it a key with few rights and a spending limit.
 - An API that shows the key in a changed form, for example encoded or in pieces, can give it away. So can one that lets people read back the headers they sent, at another host.
-- These do not work with the stand-in: requests signed with the key (AWS), web sockets, keys in the body of a request, and programs that accept only a certain certificate. Java programs do not trust box's certificate, because Java keeps its own list.
+- These do not work with the stand-in: web sockets, keys in the body of a request, and programs that accept only a certain certificate. Java programs do not trust box's certificate, because Java keeps its own list.
+
+### Keys for Amazon (AWS)
+Amazon's keys are never sent. Each request is signed with them, so there is nothing to replace. Instead, the code signs with a stand-in, and box signs the request again with the real key:
+
+    aws configure export-credentials --format env | sudo box secret add STORAGE --aws eu-west-1 s3/my-bucket dynamodb
+    sudo box run --secret STORAGE --code ./my-code my-image python3 app.py
+
+Amazon's libraries find the stand-ins and the region by themselves, in `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION`. Without the first command, box asks for the keys. It also takes the lines of `~/.aws/credentials`, and temporary keys with a session token, which it does not renew.
+
+- **What it reaches.** Only what you list: a service such as `dynamodb`, `s3/BUCKET`, `s3` for all buckets, or a full host name. Name the buckets if you can. With `s3`, code could write to a bucket of someone else, as far as the key's own rights allow.
+- **Only this account.** Requests that are not signed, or signed with other keys, are refused. So code cannot bring its own keys to carry data away.
+- **Not `sts` and `iam`.** These hand out real keys, so box refuses them. Some other services can do so for a purpose of their own, such as `ecr` for its registry. Rights that the key does not have cannot be used, so give it few.
+- **Limits.** For services other than S3, a request can have up to 32 MB. Links signed in the URL (presigned), signatures of the kind SigV4A, and streams where each event is signed do not work.
+- It also works for storage that copies S3, with its host name. One run can have one pair of keys.
 
 The sandbox trusts one more certificate authority, made for this run and used only for these hosts. Its key stays outside. Python, Node.js, curl, Git and most others find it through variables such as `SSL_CERT_FILE`, which box sets unless you do. They then use the image's own list of authorities, plus this one.
 
@@ -370,7 +384,7 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
     ./test/json.sh                                                # results, writable folder, files handed back, 600 starts, about 60 s, also needs fakedns
     ./test/mcp.py                                                 # the server for AI apps, about 60 s, also needs fakedns, Python and sudo
     ./test/session.py                                             # sessions and their copies, about 100 s, also needs Python; its parts can run side by side
-    ./test/secret.py                                              # secrets, and code that tries to get them, about 45 s, also needs fakedns, Python, openssl and ip
+    ./test/secret.py                                              # secrets, and code that tries to get them, about 45 s, also needs fakedns, Python, openssl and ip; with boto3 and a storage server it tries more, see the top of the file
     ./test/build.py                                               # building images, about 65 s, also needs fakedns, Python, ip and dpkg-deb; --real installs from the real sites
     ./test/snapshot.sh                                            # saved functions, about 60 s, also needs fakedns
     ./test/trace.sh                                               # histories, about 40 s

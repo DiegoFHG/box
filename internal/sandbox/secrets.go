@@ -35,7 +35,7 @@ import (
 const secretUsage = "use: box secret, box secret add NAME HOST..., or box secret remove NAME; see: box help"
 
 // Where programs look for the authorities that they trust.
-var trustVariables = []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "DENO_CERT"}
+var trustVariables = []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "DENO_CERT", "AWS_CA_BUNDLE"}
 
 const trustInside = filesInside + "/ca.pem"
 
@@ -55,46 +55,88 @@ func Secret(args []string) (int, error) {
 		}
 		return 0, nil
 	case args[0] == "add" && len(args) > 1:
-		return addSecret(args[1], args[2:])
+		return addSecret(args[1:])
 	}
 	return 2, errors.New(secretUsage)
 }
 
-func addSecret(name string, args []string) (int, error) {
-	s := &secrets.Secret{Name: name, Time: time.Now()}
+func addSecret(args []string) (int, error) {
+	s := &secrets.Secret{Time: time.Now()}
 	fs := flag.NewFlagSet("secret add", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.Func("header", "", func(v string) error { s.Headers = append(s.Headers, v); return nil })
 	fs.Func("query", "", func(v string) error { s.Query = append(s.Query, v); return nil })
 	fs.BoolVar(&s.Path, "path", false, "")
-	for len(args) > 0 { // options may also come after the hosts
+	region := ""
+	fs.StringVar(&region, "aws", "", "")
+	var places []string
+	for len(args) > 0 { // options may stand anywhere
 		if err := fs.Parse(args); err != nil {
-			return 2, fmt.Errorf("%w; the options here are --header NAME, --query NAME and --path", err)
+			return 2, fmt.Errorf("%w; the options here are --header NAME, --query NAME, --path and --aws REGION", err)
 		}
 		if args = fs.Args(); len(args) > 0 {
-			h, err := secrets.ParseHost(args[0])
-			if err != nil {
-				return 2, err
-			}
+			places, args = append(places, args[0]), args[1:]
+		}
+	}
+	if len(places) < 2 || !secrets.ValidName(places[0]) {
+		return 2, errors.New("use: box secret add NAME HOST..., for example: box secret add EXAMPLE_API_KEY api.example.com")
+	}
+	name := places[0]
+	s.Name = name
+	for _, p := range places[1:] {
+		var hosts []secrets.Host
+		var err error
+		if region != "" {
+			hosts, err = secrets.AWSHosts(p, region)
+		} else {
+			hosts = make([]secrets.Host, 1)
+			hosts[0], err = secrets.ParseHost(p)
+		}
+		if err != nil {
+			return 2, err
+		}
+		for _, h := range hosts {
 			if !slices.Contains(s.Hosts, h) {
 				s.Hosts = append(s.Hosts, h)
 			}
-			args = args[1:]
 		}
 	}
-	if !secrets.ValidName(name) || len(s.Hosts) == 0 {
-		return 2, errors.New("use: box secret add NAME HOST..., for example: box secret add EXAMPLE_API_KEY api.example.com")
+	if region != "" {
+		s.AWS = &secrets.AWS{Region: region}
+		text, err := readAWS()
+		if err != nil {
+			return 125, err
+		}
+		if err := s.AWSKeys(text); err != nil {
+			return 2, err
+		}
+	} else {
+		value, err := readSecret(name)
+		if err != nil {
+			return 125, err
+		}
+		s.Value = value
 	}
-	value, err := readSecret(name)
-	if err != nil {
-		return 125, err
-	}
-	s.Value = value
 	if err := s.Save(); err != nil {
 		return 2, err
 	}
 	fmt.Printf("%s is kept; use it with: box run --secret %s\n", name, name)
 	return 0, nil
+}
+
+func readAWS() (text string, err error) {
+	if !isTerminal(0) {
+		return readSecret("")
+	}
+	for _, n := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN (Enter if there is none)"} {
+		v, err := readSecret(n)
+		if err != nil {
+			return "", err
+		}
+		n, _, _ = strings.Cut(n, " ")
+		text += n + "=" + v + "\n"
+	}
+	return text, nil
 }
 
 // readSecret takes the key from standard input, so that it is in no list of processes and no shell history.
@@ -155,10 +197,20 @@ func useSecrets(o *options.Options) error {
 		return nil
 	}
 	o.GatewayNames = map[string]bool{}
+	taken := map[string]string{} // which secret a variable belongs to
 	for _, n := range o.Secrets {
 		s, err := secrets.Load(n)
 		if err != nil {
 			return err
+		}
+		for _, v := range s.Variables() {
+			if taken[v] != "" {
+				return fmt.Errorf("the secrets %s and %s both need the variable %s, so one run can have only one of them", taken[v], n, v)
+			}
+			if slices.ContainsFunc(o.Env, func(e string) bool { return strings.HasPrefix(e, v+"=") }) {
+				return fmt.Errorf("-e %s: this variable is for the secret %s", v, n)
+			}
+			taken[v] = n
 		}
 		for _, h := range s.Hosts {
 			o.GatewayNames[h.Name] = true
@@ -189,11 +241,12 @@ func secretsKey(o *options.Options) (all []secrets.Secret, err error) {
 
 // gateway is what one run needs to use its secrets.
 type gateway struct {
-	config secrets.Config
-	env    []string
-	trust  []byte // the authorities that the sandbox trusts
-	keep   *os.File
-	cmd    *exec.Cmd
+	config   secrets.Config
+	env      []string
+	defaults []string // unless the user or the image says otherwise
+	trust    []byte   // the authorities that the sandbox trusts
+	keep     *os.File
+	cmd      *exec.Cmd
 }
 
 func newGateway(ctx context.Context, client *containerd.Client, image containerd.Image, id string, o *options.Options) (*gateway, error) {
@@ -208,9 +261,14 @@ func newGateway(ctx context.Context, client *containerd.Client, image containerd
 				return nil, fmt.Errorf("the secret %s was changed just now; try again", n)
 			}
 		}
-		standin := secrets.NewStandin(s.Value)
-		g.config.Secrets = append(g.config.Secrets, secrets.Swap{Secret: *s, Standin: standin})
-		g.env = append(g.env, n+"="+standin)
+		w := secrets.NewSwap(s)
+		g.config.Secrets = append(g.config.Secrets, w)
+		if s.AWS != nil {
+			g.env = append(g.env, "AWS_ACCESS_KEY_ID="+w.StandinID, "AWS_SECRET_ACCESS_KEY="+w.Standin)
+			g.defaults = append(g.defaults, "AWS_REGION="+s.AWS.Region, "AWS_DEFAULT_REGION="+s.AWS.Region)
+		} else {
+			g.env = append(g.env, n+"="+w.Standin)
+		}
 	}
 	var names []string
 	for n := range o.GatewayNames {
@@ -230,10 +288,14 @@ func newGateway(ctx context.Context, client *containerd.Client, image containerd
 
 // variables are what the sandbox gets. Those for trust leave alone what the image or the user has set.
 func (g *gateway) variables(have []string) []string {
-	add := slices.Clone(g.env)
+	add, defaults := slices.Clone(g.env), slices.Clone(g.defaults)
 	for _, n := range trustVariables {
+		defaults = append(defaults, n+"="+trustInside)
+	}
+	for _, d := range defaults {
+		n, _, _ := strings.Cut(d, "=")
 		if !slices.ContainsFunc(have, func(e string) bool { return strings.HasPrefix(e, n+"=") }) {
-			add = append(add, n+"="+trustInside)
+			add = append(add, d)
 		}
 	}
 	return add
