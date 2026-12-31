@@ -1,0 +1,19 @@
+#!/bin/sh
+# Builds box: ./build.sh [FILE], by default /usr/local/bin/box. The helper comes first, because box contains it.
+# Always without cgo: the helper changes the privileges of all its threads, which Go only does without it.
+set -e
+cd "$(dirname "$0")"
+export CGO_ENABLED=0
+parts=internal/parts
+go build -trimpath -ldflags='-s -w' -o $parts/helper.bin ./cmd/box-helper
+# With a C compiler, also build the two libraries again. It is not needed otherwise: memory.bin and fresh.bin are included.
+if command -v gcc >/dev/null; then
+	for part in memory fresh; do
+		gcc -O2 -Wall -Wextra -fPIC -shared -nostdlib -ffreestanding -fvisibility=hidden -fno-builtin -D_GNU_SOURCE \
+			-Wl,-soname,box-$part.so -Wl,-z,now -s -o $parts/$part.bin $parts/src/$part.c
+	done
+fi
+for part in helper memory fresh; do
+	sha256sum <$parts/$part.bin | cut -c1-16 >$parts/$part.sum
+done
+go build -trimpath -ldflags='-s -w' -o "${1:-/usr/local/bin/box}" ./cmd/box

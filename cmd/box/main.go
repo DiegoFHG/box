@@ -1,0 +1,135 @@
+// Command box runs untrusted functions and container images in a gVisor sandbox.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/DiegoFHG/box/internal/options"
+	"github.com/DiegoFHG/box/internal/sandbox"
+)
+
+const usage = `box runs container images in a gVisor sandbox. Nothing is reachable unless you allow it.
+
+  box run [options] IMAGE [COMMAND...]
+  box ps          what is running now
+  box logs [-f] RUN     output of a background run; -f follows it
+  box stop RUN...       ask runs to stop, and kill them after 10 seconds
+  box ready [-n N] [options] IMAGE
+                  keep N sandboxes started, so that box run with the same options
+                  begins at once. Without IMAGE, list them. --stop ends them all
+  box trace [RUN] what a run did: programs, network, lookups. Follows it while it
+                  runs. Without RUN, the latest one. -l lists runs, --json for scripts
+  box check       show whether this server has what box needs
+  box clean       remove anything left behind by interrupted runs
+
+A run is a function unless you say --container: it works from read-only copies, sees no file
+of this server, is nobody, writes only to /tmp, and gets 512 MB, 1 CPU and 10 seconds.
+
+Options for run:
+  --code FOLDER             copy this folder to /code and start there
+  --snapshot                load the function once and start each run from there, at the
+                            point where it first waits for its input
+  -i, -t, -it               keep input open, use a terminal
+  -d                        run in the background and print the run's number
+  --name NAME               a name to use instead of the number
+  -p [IP:]PORT:PORT         let others connect: port on this server, port inside
+  --join NETWORK            reach the other sandboxes that join it, by their --name
+  -v FOLDER:PATH[:rw]       share a folder of this server, read-only without :rw
+  --policy FILE             defaults for these options (else /etc/box/policy.yaml)
+  --container               run an ordinary container instead: it may write files, and take
+                            -p, --join, -v, --disk and --user
+  --user USER[:GROUP]       with --container, the user to run as. Never root: images made for
+                            root run as nobody
+  --strict                  with --container, for code you actively distrust: non-root, read-only,
+                            no capabilities, 512 MB, 1 CPU, 10 seconds
+  --net off|internet        off is the default; internet reaches public addresses only
+  --allow-net HOST:PORT     reach only this destination (repeatable)
+  --block-net CIDR          extra addresses to block (repeatable)
+  --dns IP[:PORT]           public resolver to ask (default 1.1.1.1)
+  -e NAME=VALUE             environment variable (repeatable)
+  -w DIR                    working directory
+  --entrypoint PROGRAM      replace the image's entrypoint
+  --memory, --disk SIZE     for example 512m or 2g
+  --cpus N  --pids N        processor and host process limits
+  --time DURATION           for example 30s, or 0 for no limit
+  --allow RULE              do not kill for ptrace, lost-events or launch-rate
+  --only-program PATH       kill if any other program is launched (repeatable)
+  --image-memory            keep Alpine's own memory handling, which is slower here
+  --trace-files             also record every file opened (slower)
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	var code int
+	var err error
+	switch os.Args[1] {
+	case "run":
+		var o *options.Options
+		if o, err = options.Parse(os.Args[2:]); err == nil && o.Detached {
+			code, err = sandbox.Detach(o, os.Args[2:])
+		} else if err == nil {
+			used := false
+			if err = sandbox.PackOptions(o); err != nil {
+				break
+			}
+			if sandbox.CanUseReady(o) && os.Geteuid() == 0 {
+				code, used = sandbox.RunReady(o)
+			}
+			if !used {
+				code, err = sandbox.Run(o)
+			}
+		} else if errors.Is(err, flag.ErrHelp) {
+			fmt.Print(usage)
+			return
+		} else {
+			code = 2
+		}
+	case "background": // started by detach
+		unix.CloseOnExec(sandbox.ReadyFD)
+		var o *options.Options
+		if o, err = options.Parse(os.Args[2:]); err == nil {
+			code, err = sandbox.Run(o)
+		}
+	case "hold": // started by ready
+		unix.CloseOnExec(sandbox.ReadyFD)
+		var o *options.Options
+		if o, err = options.Parse(os.Args[2:]); err == nil {
+			o.Held = true
+			code, err = sandbox.Run(o)
+		}
+	case "ready":
+		code, err = sandbox.Ready(os.Args[2:])
+	case "ps":
+		code, err = ps(os.Args[2:])
+	case "logs":
+		code, err = logs(os.Args[2:])
+	case "stop":
+		code, err = stop(os.Args[2:])
+	case "trace":
+		code, err = trace(os.Args[2:])
+	case "check":
+		code, err = sandbox.Check()
+	case "clean":
+		err = sandbox.Clean()
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+		return
+	default:
+		err, code = fmt.Errorf("unknown command %q; try: box help", os.Args[1]), 2
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "box:", err)
+		if code == 0 {
+			code = 125
+		}
+	}
+	os.Exit(code)
+}

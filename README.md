@@ -1,0 +1,233 @@
+# box (working name)
+
+Runs untrusted code inside gVisor, quickly and closed off from the server. No virtual machine, no daemon. It runs functions by default, and ordinary containers when you ask for them. It runs one sandbox per command; deciding what runs where and when is left to other tools.
+
+## What it needs
+- Linux on x86-64, root, `iptables` with NFLOG support (standard in most kernels)
+- containerd 2.x running at `/run/containerd/containerd.sock` (or set `BOX_CONTAINERD`)
+- gVisor release 20261130 or later, with `runsc` in `/opt/box/gvisor` (or set `BOX_GVISOR_DIR`)
+
+Build with `./build.sh`, which installs `/usr/local/bin/box`, then run `box check`. box carries a small helper program inside itself and puts it in `/var/lib/box/helper`.
+
+## Functions
+    box run --code ./my-function python:3.13-slim python3 app.py
+    echo '{"name":"Ana"}' | box run -i --code ./my-function node:22-slim node index.js
+    box run --net internet --code ./my-function python:3.13-slim python3 app.py
+    box run --allow-net api.example.com:443 --code ./my-function python:3.13-slim python3 app.py
+
+- `--code` copies the folder to `/code`, read-only, and starts there. Links that lead out of the folder lead nowhere. Everything in it can be read by the function, whatever the permissions on the server.
+- The image and the code are packed into read-only files that only gVisor reads. No process on the server opens files for the sandbox, and none of the server's folders is visible.
+- The first run of an image prepares it, which takes a few seconds and as much disk space as the unpacked image (`/var/lib/box/packed`). It is removed when an image is prepared after the original was deleted from containerd. Copies of code are kept for a day in `/var/lib/box/code`.
+- A function runs as nobody, without privileges (and so does gVisor itself on the server), and writes only to `/tmp` (256 MB, in memory). It gets 512 MB, 1 CPU, 256 processes and 10 seconds. With `-t` there is no time limit.
+- If gVisor itself asks Linux for something it never should, Linux stops it at once. box reports that as `killed by rule gvisor`. It is a sign of an attack on gVisor, or of a bug in it.
+
+## Ordinary containers
+    box run --container alpine:3.22 echo hello
+    box run --container -it python:3.13-alpine python3
+    box run --container --strict --time 5s python:3.13-alpine python3 -c 'print(1)'
+
+Use `--container` for programs that need to write files, or take `-p`, `-v`, `--join` or `--disk`. gVisor then uses a helper process on the server that opens the sandbox's files.
+
+| | Function | `--container` | `--container --strict` |
+|---|---|---|---|
+| Memory, CPUs, processes | 512 MB, 1, 256 | 1 GB, 2, 1024 | 512 MB, 1, 256 |
+| Time limit | 10 s | none | 10 s |
+| User | nobody, no privileges | the image's own, never root; no privileges | nobody, no privileges |
+| Files | read-only, `/tmp` in memory | writable, thrown away afterwards | read-only, `/tmp` in memory |
+| Server folders, ports, joined networks | never | with `-v`, `-p`, `--join` | ports and networks only |
+
+`--memory`, `--cpus`, `--pids` and `--time` change the limits, and so does `--disk` for containers. `box help` lists everything.
+
+### Never root
+Nothing in a sandbox runs as root. An image made for root runs as nobody instead, with `/tmp` as its home. `--user USER[:GROUP]` chooses another user, by name or number, and box refuses root there under any name. There are no privileges to regain: `su`, `sudo` and other set-user-id programs do nothing.
+
+Most images work this way. Programs that expect root at their start need one of these:
+
+- Their own user: PostgreSQL runs with `--user postgres`.
+- An image made to run without root: `nginxinc/nginx-unprivileged` instead of `nginx`. It listens on port 8080.
+- Packages (`apt`, `apk`) cannot be installed in a running sandbox. Put them in the image.
+
+## Services in the background
+    box run --container -d --name web -p 8080:8080 -v ./site:/usr/share/nginx/html nginxinc/nginx-unprivileged:alpine
+    mkdir -p pgdata && sudo chown 70 pgdata    # postgres has number 70 in the alpine image
+    box run --container --user postgres -d --name db -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=change-me \
+        -v ./pgdata:/var/lib/postgresql/data:rw postgres:17-alpine
+    box ps
+    box logs -f web
+    box stop web db
+
+- `-p` lets others connect in; it does not let the program connect out. Without an address in front, the port is open on every address of the server, as in Docker. `127.0.0.1:` limits it to the server itself. Only TCP.
+- The program sees box's address as the caller, not the visitor's own.
+- `box stop` uses the signal the image asks for and kills after 10 seconds.
+- `box logs` works for `-d` runs and keeps the latest 8 to 16 MB.
+- Nothing starts again by itself after a reboot or a crash.
+
+## Faster starts
+
+An ordinary run takes about 0.12 s from start to finish. To make that about 0.03 s, keep some sandboxes started:
+
+    box ready -n 3 python:3.13-slim        # keep three
+    box run python:3.13-slim python3 -c 'print(1)'
+    box ready                              # list them
+    box ready --stop                       # end them all
+
+- `box run` uses one by itself when the image and the options for limits, network and rules are the same. Otherwise it starts a new sandbox as usual.
+- Each is used for one run and then thrown away. A replacement starts at once. If none is ready, `box run` starts a new sandbox as usual.
+- If a replacement cannot start, box keeps trying, at most a minute apart. `box ready` shows what is missing and why, and `box run` warns when none is left.
+- With `--code`, the ready ones hold the code as it was. After changing it, run `box ready --stop` and make new ones.
+- Runs with `-t`, `-d`, `--name`, `--join`, `-p` or `-v`, and containers with `-w`, always start a new one. So does `-i` typed at a terminal.
+- Each waiting sandbox takes about 20 MB of memory for a small image. They are gone after a restart of the server.
+- After an update of the image, gVisor or box, the old ones stop by themselves within about ten seconds.
+- The program can see a read-only file `/.box-start` (and `/.box` in functions), which is box's helper program.
+
+## Starting with everything loaded
+    echo '{"name":"Ana"}' | box run -i --snapshot --code ./my-function python:3.13-slim python3 app.py
+
+With `--snapshot`, box starts the function once without input. When it first waits for its input, box saves its memory. Every later run begins from that point, with its libraries already loaded, and reads its own input. The code needs no changes, as long as it loads first and then reads standard input.
+
+| Whole run, including the function | Python with many imports | Node with `http` and `crypto` |
+|---|---|---|
+| Normal | 744 ms | 222 ms |
+| `--snapshot` | 150 ms | 170 ms |
+| `box ready --snapshot` | 57 ms | 37 ms |
+
+    box ready -n 3 --snapshot --code ./my-function python:3.13-slim python3 app.py    # loaded and waiting
+
+- box loads it again when the image, code, command, variables or options change, after a day, and after an update of box or gVisor. Copies for different functions are never mixed.
+- Nothing from one run reaches another: each starts from the saved moment, before any input.
+- **Whatever happens while loading is the same in every run.** Open connections are gone, and values read then (the time, a token from the network) are old. Do such things after reading the input.
+- **Random numbers.** Keys and numbers from OpenSSL, the system (`os.urandom`, `secrets`) and `crypto.randomBytes` differ in every run; box takes care of OpenSSL with a small library, `/.box/fresh.so`, for programs that load it or contain it and use the image's C library. Generators seeded while loading repeat: in Python call `random.seed()` after reading the input. In Node, `Math.random()` always repeats, and `crypto.randomUUID()` does if it was used while loading; use `crypto.randomUUID({disableEntropyCache: true})`. Other programs with a generator of their own, such as GnuTLS or fully static ones, are not covered.
+- Copies are in `/var/lib/box/snapshots`, readable by root only, up to 5 GB; the oldest go first. They contain the function's memory, including values given with `-e`.
+- A function that never reads standard input cannot be saved, and box says so. Loading may take a minute. Shells are recognized only with the network off.
+
+## Speed of programs
+
+Pure calculation runs as fast as in Docker. Programs that ask the kernel for a lot are slower, because gVisor handles each request.
+
+- **Alpine images** get box's own memory library, which asks for memory less often. A run with many Python imports went from 2.6 s to 0.9 s, about the same as in Docker. Programs see it as `LD_PRELOAD=/.box-memory.so`. It can use more memory: 113 MB became about 160 MB in one heavy test. If a program misbehaves, or memory matters more, use `--image-memory`. If you set `LD_PRELOAD` yourself, box leaves its library out.
+- **Python**: compile the files while building your image (`python -m compileall`).
+- **Many small files**: keep them inside the sandbox and not in a shared folder, or pass them in as one archive.
+
+## Networks between sandboxes
+Sandboxes that join the same network can reach each other by `--name`, on every port. Nobody else can, and joining gives no other access.
+
+    box run --container --user postgres -d --name db --join app -e POSTGRES_PASSWORD=change-me postgres:17-alpine
+    box run --container -d --name web --join app -p 8080:3000 my-app-image     # connects to db:5432
+
+- A network is only a name. There is nothing to create or remove first.
+- Use `--join` more than once to be on several networks, for example to keep the database away from the public side.
+- It works together with `--net internet`, `--allow-net` and `--strict`.
+- A named run gets the same address again after a restart when it is free.
+- A policy file cannot join networks.
+
+## Host folders
+A sandbox sees no folder of the server unless you share it with `--container -v`, for that run only.
+
+- Shared folders are read-only. Add `:rw` to let the program change them.
+- `--strict` refuses `-v`, and a policy file cannot share folders.
+- box refuses `/`, `/proc`, `/sys`, `/dev`, `/run`, and its own and Docker's data, and never shares system folders such as `/etc` or `/usr` for writing. It also refuses links, because an earlier run may have planted them.
+- Treat anything written in an `:rw` folder as untrusted. Do not run files from there as root, or follow links there.
+- The program needs permission as the user it runs as, by number. For a folder of your own, `--user $(id -u):$(id -g)` is easiest.
+- There are no named volumes; use a folder.
+
+## Policy files
+`/etc/box/policy.yaml` changes the defaults for everyone, or use `--policy FILE`. Options on the command line win. Every line is optional:
+
+```yaml
+profile: function          # or container, or strict (a strict container)
+limits:
+  memory: 1g
+  cpus: 2
+  pids: 1024
+  disk: 10g
+  time: none
+network:
+  mode: list               # off, internet or list
+  allow: ["api.example.com:443"]
+  block: ["203.0.113.0/24"]   # always added to --block-net
+trace:
+  files: false
+kill: [ptrace, lost-events]   # replaces the default list; launch-rate is the third
+programs: []               # as with --only-program
+```
+
+## Seeing what it did
+    box trace            # the latest run; follows it live while it runs
+    box trace 3fa2       # one run, by the start of its number
+    box trace -l         # recent runs
+    box trace --json     # one JSON object per line, for scripts
+
+Every run records program launches with their arguments, connection attempts with the firewall's decision, name lookups and how the run ended. `--trace-files` adds every file opened, which roughly doubles the cost of opening a file.
+
+- Histories are in `/var/lib/box/history`, readable by root only. Values given with `-e` are not recorded, but program arguments are, including any passwords in them.
+- One run keeps up to 16 MB of events. box keeps the last 200 runs, up to 2 GB.
+- Events that could not be recorded show as `LOST` with a count. If a sandbox is killed at the exact moment events are being lost, that last count can be missing.
+- With the network off, only connections are recorded, not single UDP packets sent without connecting. Nothing leaves the sandbox either way.
+
+## What gets a run killed
+| Rule | Container | Function, or `--strict` |
+|---|---|---|
+| `ptrace`: trying to control or read another process | killed | killed |
+| `lost-events`: something could not be recorded | killed | killed, also when the history is full |
+| `launch-rate`: more than 100 programs in a second | recorded | killed |
+| Launching a program that is not on your list, or whose file was changed during the run (`--only-program PATH`) | killed | killed |
+| gVisor itself does something it never should | killed by Linux | killed by Linux |
+| Its rules disappear from the server's firewall | killed | killed |
+| The watcher stops, or does not respond for 5 seconds | killed | killed |
+
+- `--allow ptrace`, `--allow lost-events` or `--allow launch-rate` turns one rule off. Debuggers, `strace` and leak checkers need `--allow ptrace`.
+- A single launch with more than about 200 KB of arguments and variables is too big to record, so it counts as `lost-events`.
+- With `--only-program`, list programs of the image; those in `/code` cannot be listed. Give the real file, not a link to it. In Alpine, `ls` and most others are `/bin/busybox`. The program you start yourself is not checked. The list limits which programs start, not what an allowed one does.
+- Killing takes under a millisecond, but it happens after the action. The isolation is what stops the action itself from doing harm.
+- If box itself is force-killed, its sandbox is killed too. The next `box run` or `box clean` removes what is left.
+
+## Network
+
+| Network | What the program can reach |
+|---|---|
+| off (default) | only itself |
+| `--net internet` | public addresses; never private ranges, cloud metadata, this server or other sandboxes |
+| `--allow-net HOST:PORT` | only the listed names and ports |
+| `--join NETWORK` | also the sandboxes that joined the same one |
+
+If your infrastructure has public addresses, add them with `--block-net CIDR`.
+
+Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box failed, 127 the program could not start.
+
+## Good to know
+- If a sandbox does not start within 30 seconds, box gives up and writes where it was stuck to `/var/lib/box/stuck.txt`.
+- The first networked run turns on IPv4 forwarding for the server, and it stays on.
+- List mode works by address, so other sites on the same shared CDN address are reachable too.
+- IPv6 is off inside sandboxes.
+- The network limits live in this server's firewall. If something clears or changes them (`iptables -F`, some firewall reloads), box notices, cuts the network and kills the sandboxes affected. They do not start again by themselves. Where `iptables` uses nf_tables, as on current systems, Linux reports each change and box reacts at once. On older ones box looks twice a second. A rule that someone adds in front of box's own, such as one that accepts everything, is not noticed.
+- Not in this version: image building, Compose files, joining a running sandbox (`exec`), named volumes and published UDP ports.
+
+## Where things are
+| Folder | What it holds |
+|---|---|
+| `cmd/box` | the commands: `run`, `ps`, `logs`, `stop`, `trace` and the rest |
+| `cmd/box-helper` | the small program box carries inside itself: watcher, guard and the waiting part of ready sandboxes |
+| `internal/sandbox` | starting, saving, watching and ending sandboxes |
+| `internal/network` | links, firewall, name lookups and joined networks |
+| `internal/options` | the command line and policy files |
+| `internal/history` | the record of what each run did |
+| `internal/state` | which process owns which run |
+| `internal/erofs` | writing the read-only files that functions run from |
+| `internal/protocol` | what box and its helper tell each other |
+| `internal/parts` | the helper and the two libraries inside box, with the libraries' C code in `src` |
+| `test` | the tests, with their small programs in `tools` |
+
+## Tests
+    go build -o /tmp/fakedns ./test/tools/fakedns && ./test/attack.sh   # escape attempts, about 40 s
+    ./test/function.sh                                            # functions, about 40 s, also needs fakedns, gcc and erofs-utils
+    ./test/snapshot.sh                                            # saved functions, about 60 s, also needs fakedns
+    ./test/trace.sh                                               # histories, about 40 s
+    ./test/ready.sh                                               # ready sandboxes, about 25 s
+    ./test/memory.sh                                              # the memory library, about 40 s, downloads some images
+    ./test/kill.sh                                                # bad and normal programs, about 55 s
+    ./test/daily.sh                                               # services, folders, ports, policies, about 15 s
+    ./test/join.sh                                                # networks between sandboxes, about 35 s
+    ./test/firewall.sh                                            # clears the firewall under running sandboxes, about 25 s
+    ./test/images.sh ""; ./test/images.sh --container             # six popular images
+
+`attack.sh` needs outgoing access to 1.1.1.1 on port 80.

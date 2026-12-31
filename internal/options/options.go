@@ -1,0 +1,446 @@
+// Package options reads the command line and policy files.
+package options
+
+import (
+	"cmp"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/DiegoFHG/box/internal/protocol"
+	"github.com/DiegoFHG/box/internal/state"
+)
+
+var runName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
+
+// CodeInside is where a function finds its code.
+const CodeInside = "/code"
+
+// RuleNames are the rules that --allow can turn off.
+var RuleNames = map[string][]protocol.Rule{"ptrace": {protocol.RulePtrace}, "lost-events": {protocol.RuleLost, protocol.RuleFull}, "launch-rate": {protocol.RuleRate}}
+
+type Options struct {
+	Image      string
+	Args       []string
+	Container  bool // an ordinary container instead of a function
+	Strict     bool
+	Code       string // the folder given with --code, and its image
+	CodeFile   string
+	Snapshot   bool   // start from a copy saved after loading
+	Restore    string // that copy
+	Save       string // where to save it, in the run that makes it
+	Stdin, TTY bool
+	Env        []string
+	Workdir    string
+	Entrypoint string
+	User       string // for containers; never root
+
+	Net      string // off, internet or list
+	Allow    []destination
+	BlockNet []netip.Prefix
+	DNS      netip.AddrPort
+
+	Memory int64
+	Disk   int64
+	CPUs   float64
+	PIDs   int64
+	Time   time.Duration
+
+	TraceFiles  bool
+	ImageMemory bool // leave out box's memory library
+
+	Name     string
+	Join     []string // networks shared with other sandboxes
+	Detached bool
+	Held     bool // a ready sandbox, waiting for its command
+	Folders  []folder
+	Ports    []Port
+	Kill     map[protocol.Rule]bool
+	Programs []string // the only ones that may be launched, if any
+}
+
+// destination is one --allow-net entry: a name or an address, and a TCP port.
+type destination struct {
+	Name string
+	Addr netip.Addr
+	Port uint16
+}
+
+func (d destination) String() string {
+	if d.Name != "" {
+		return d.Name + ":" + strconv.Itoa(int(d.Port))
+	}
+	return netip.AddrPortFrom(d.Addr, d.Port).String()
+}
+
+type listFlag []string
+
+func (l *listFlag) String() string { return strings.Join(*l, ",") }
+
+func (l *listFlag) Set(s string) error { *l = append(*l, s); return nil }
+
+// Docker options that box leaves out on purpose, and what to say about them.
+var refused = map[string]string{
+	"privileged": "it removes the isolation box exists for",
+	"cap-add":    "extra capabilities are not supported",
+	"device":     "host devices are not shared with sandboxes",
+	"pid":        "the host's process list is never shared",
+	"ipc":        "the host's memory segments are never shared",
+	"mount":      "use -v FOLDER:PATH",
+}
+
+func Parse(args []string) (*Options, error) {
+	o := &Options{}
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(discard{})
+	var both bool
+	var memory, disk, limit, dns string
+	var allow, block, env, rules, programs, folders, ports, join listFlag
+	fs.Var(&join, "join", "")
+	var policyFile string
+	fs.BoolVar(&o.Detached, "d", false, "")
+	fs.BoolVar(&o.Detached, "detach", false, "")
+	fs.StringVar(&o.Name, "name", "", "")
+	fs.StringVar(&policyFile, "policy", "", "")
+	fs.Var(&folders, "v", "")
+	fs.Var(&folders, "volume", "")
+	fs.Var(&ports, "p", "")
+	fs.Var(&ports, "publish", "")
+	fs.Var(&rules, "allow", "")
+	fs.Var(&programs, "only-program", "")
+	fs.BoolVar(&o.Stdin, "i", false, "")
+	fs.BoolVar(&o.TTY, "t", false, "")
+	fs.BoolVar(&both, "it", false, "")
+	fs.BoolVar(&both, "ti", false, "")
+	fs.BoolVar(&o.Container, "container", false, "")
+	fs.BoolVar(&o.Snapshot, "snapshot", false, "")
+	fs.StringVar(&o.Code, "code", "", "")
+	fs.BoolVar(&o.Strict, "strict", false, "")
+	fs.StringVar(&o.Net, "net", "", "")
+	fs.StringVar(&o.Net, "network", "", "")
+	fs.Var(&allow, "allow-net", "")
+	fs.Var(&block, "block-net", "")
+	fs.StringVar(&dns, "dns", "", "")
+	fs.Var(&env, "e", "")
+	fs.Var(&env, "env", "")
+	fs.BoolVar(&o.TraceFiles, "trace-files", false, "")
+	fs.BoolVar(&o.ImageMemory, "image-memory", false, "")
+	fs.StringVar(&o.Workdir, "w", "", "")
+	fs.StringVar(&o.Entrypoint, "entrypoint", "", "")
+	fs.StringVar(&o.User, "user", "", "")
+	fs.StringVar(&o.User, "u", "", "")
+	fs.StringVar(&memory, "memory", "", "")
+	fs.StringVar(&disk, "disk", "", "")
+	fs.Float64Var(&o.CPUs, "cpus", 0, "")
+	fs.Int64Var(&o.PIDs, "pids", 0, "")
+	fs.StringVar(&limit, "time", "", "")
+	fs.Bool("rm", true, "") // accepted for Docker habits; runs are always removed
+
+	if err := fs.Parse(args); err != nil {
+		if name, ok := strings.CutPrefix(err.Error(), "flag provided but not defined: -"); ok {
+			if why := refused[name]; why != "" {
+				return nil, fmt.Errorf("--%s is not available: %s", name, why)
+			}
+			return nil, fmt.Errorf("unknown option %q; try: box help", name)
+		}
+		return nil, err
+	}
+	if fs.NArg() == 0 {
+		return nil, errors.New("no image given; for example: box run -it python:3.13")
+	}
+	o.Image, o.Args = fs.Arg(0), fs.Args()[1:]
+	if both {
+		o.Stdin, o.TTY = true, true
+	}
+
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	from := defaultPolicy
+	if set["policy"] {
+		from = policyFile
+	}
+	pol, err := readPolicy(from, !set["policy"])
+	if err != nil {
+		return nil, err
+	}
+	if !set["container"] {
+		o.Container = pol.Profile == "container" || pol.Profile == "strict"
+	}
+	if !set["strict"] {
+		o.Strict = pol.Profile == "strict"
+	}
+	if !o.Container {
+		for _, n := range []string{"v", "volume", "p", "publish", "join", "disk"} {
+			if set[n] {
+				return nil, fmt.Errorf("-%s needs --container: functions share no folders, ports or networks and keep files only in /tmp", map[bool]string{true: "-" + n, false: n}[len(n) > 1])
+			}
+		}
+		disk, pol.Limits.Disk = "", ""
+		if set["strict"] && !o.Strict {
+			return nil, errors.New("functions are always strict; for an ordinary container use --container")
+		}
+		o.Strict = true // functions are always at least this strict
+	} else if o.Snapshot {
+		return nil, errors.New("--snapshot is for functions, so it cannot be combined with --container")
+	} else if o.Code != "" {
+		return nil, errors.New("--code is for functions; with --container use -v FOLDER:PATH")
+	}
+	if !set["net"] && !set["network"] && !set["allow-net"] {
+		if o.Net, allow = pol.Network.Mode, pol.Network.Allow; o.Net == "list" {
+			o.Net = "" // as with --allow-net alone
+		}
+	}
+	block = append(block, pol.Network.Block...)
+	memory, disk, limit = cmp.Or(memory, pol.Limits.Memory), cmp.Or(disk, pol.Limits.Disk), cmp.Or(limit, pol.Limits.Time)
+	dns = cmp.Or(dns, pol.Network.DNS, "1.1.1.1")
+	o.CPUs, o.PIDs = cmp.Or(o.CPUs, pol.Limits.CPUs), cmp.Or(o.PIDs, pol.Limits.PIDs)
+	if !set["trace-files"] {
+		o.TraceFiles = pol.Trace.Files
+	}
+	if !set["only-program"] {
+		programs = pol.Programs
+	}
+
+	// Profile defaults, then whatever was asked for.
+	mem, dsk, cpus, pids, wall := int64(1<<30), int64(10<<30), 2.0, int64(1024), time.Duration(0)
+	if o.Strict {
+		mem, dsk, cpus, pids, wall = 512<<20, 0, 1, 256, 10*time.Second
+	}
+	if o.Memory, err = size(memory, mem); err != nil {
+		return nil, fmt.Errorf("--memory: %w", err)
+	}
+	if o.Disk, err = size(disk, dsk); err != nil {
+		return nil, fmt.Errorf("--disk: %w", err)
+	}
+	if o.CPUs == 0 {
+		o.CPUs = cpus
+	}
+	if o.PIDs == 0 {
+		o.PIDs = pids
+	}
+	if o.CPUs < 0.01 || o.PIDs < 32 {
+		return nil, errors.New("--cpus must be at least 0.01 and --pids at least 32")
+	}
+	if !o.Container && o.TTY {
+		wall = 0 // someone is typing
+	}
+	switch limit {
+	case "":
+		o.Time = wall
+	case "0", "none":
+	default:
+		if o.Time, err = time.ParseDuration(limit); err != nil || o.Time < 0 {
+			return nil, fmt.Errorf("--time: %q is not a duration such as 30s", limit)
+		}
+	}
+	for _, e := range env {
+		if k, _, ok := strings.Cut(e, "="); !ok || k == "" {
+			return nil, fmt.Errorf("-e %q: use NAME=VALUE", e) // never copies host values silently
+		}
+		o.Env = append(o.Env, e)
+	}
+
+	o.Kill = map[protocol.Rule]bool{protocol.RulePtrace: true, protocol.RuleLost: true, protocol.RuleProgram: true, protocol.RuleRate: o.Strict, protocol.RuleFull: o.Strict}
+	if pol.Kill != nil {
+		for _, list := range RuleNames {
+			for _, r := range list {
+				o.Kill[r] = false
+			}
+		}
+		for _, k := range *pol.Kill {
+			o.Kill[RuleNames[k][0]] = true
+		}
+		o.Kill[protocol.RuleFull] = o.Strict && o.Kill[protocol.RuleLost]
+	}
+	for _, k := range rules {
+		if RuleNames[k] == nil {
+			return nil, fmt.Errorf("--allow %q: use ptrace, lost-events or launch-rate", k)
+		}
+		for _, r := range RuleNames[k] {
+			o.Kill[r] = false
+		}
+	}
+	if o.Name != "" && (!runName.MatchString(o.Name) || state.RunID.MatchString(o.Name)) {
+		return nil, fmt.Errorf("--name %q: use letters, digits, dots, dashes and underscores", o.Name)
+	}
+	for _, j := range join {
+		if !runName.MatchString(j) {
+			return nil, fmt.Errorf("--join %q: use letters, digits, dots, dashes and underscores", j)
+		}
+		if j = strings.ToLower(j); !slices.Contains(o.Join, j) {
+			o.Join = append(o.Join, j)
+		}
+	}
+	if o.Detached && (o.Stdin || o.TTY) {
+		return nil, errors.New("-d runs in the background, so it cannot be combined with -i or -t")
+	}
+	if o.Snapshot && o.TTY {
+		return nil, errors.New("--snapshot cannot be combined with -t")
+	}
+	for _, v := range folders {
+		f, err := parseFolder(v)
+		if err != nil {
+			return nil, err
+		}
+		o.Folders = append(o.Folders, f)
+	}
+	if o.Strict && o.User != "" {
+		return nil, errors.New("functions and --strict always run as nobody; --user is for --container without --strict")
+	}
+	if name, _, _ := strings.Cut(o.User, ":"); name == "root" || (name != "" && strings.Trim(name, "0") == "") {
+		return nil, ErrRoot
+	}
+	if o.Strict && len(o.Folders) > 0 {
+		return nil, errors.New("--strict never shares host folders; leave out -v or --strict")
+	}
+	if o.Code != "" {
+		if !strings.Contains(o.Code, "/") {
+			o.Code = "./" + o.Code
+		}
+		f, err := parseFolder(o.Code + ":" + CodeInside)
+		if err != nil {
+			return nil, errors.New(strings.Replace(err.Error(), "-v", "--code", 1))
+		}
+		if st, err := os.Stat(f.Host); err != nil || !st.IsDir() {
+			return nil, fmt.Errorf("--code %q: give the folder that holds the code", o.Code)
+		}
+		o.Code = f.Host
+	}
+	for _, p := range ports {
+		q, err := parsePort(p)
+		if err != nil {
+			return nil, err
+		}
+		o.Ports = append(o.Ports, q)
+	}
+	for _, p := range programs {
+		if !path.IsAbs(p) || path.Clean(p) != p {
+			return nil, fmt.Errorf("--only-program %q: use its full path in the image, for example /usr/bin/python3.13", p)
+		}
+		if !o.Container && within(p, CodeInside) {
+			return nil, fmt.Errorf("--only-program %q: only programs of the image can be listed", p)
+		}
+		o.Programs = append(o.Programs, p)
+	}
+	for _, a := range allow {
+		d, err := parseDestination(a)
+		if err != nil {
+			return nil, err
+		}
+		o.Allow = append(o.Allow, d)
+	}
+	switch {
+	case o.Net == "host":
+		return nil, errors.New("--net host is not available: it removes the network isolation")
+	case o.Net == "" && len(o.Allow) > 0:
+		o.Net = "list"
+	case o.Net == "" || o.Net == "none":
+		o.Net = "off"
+	case o.Net != "off" && o.Net != "internet" && runName.MatchString(o.Net):
+		return nil, fmt.Errorf("--net %q: use off or internet; to share a network with other sandboxes use --join %s", o.Net, o.Net)
+	case o.Net != "off" && o.Net != "internet":
+		return nil, fmt.Errorf("--net %q: use off or internet", o.Net)
+	}
+	if len(o.Allow) > 0 && o.Net != "list" {
+		return nil, errors.New("--allow-net already limits the network, so use it without --net")
+	}
+	for _, b := range block {
+		p, err := netip.ParsePrefix(b)
+		if err != nil {
+			a, err2 := netip.ParseAddr(b)
+			if err2 != nil {
+				return nil, fmt.Errorf("--block-net %q: use an address or a range such as 203.0.113.0/24", b)
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		if !p.Addr().Is4() {
+			return nil, fmt.Errorf("--block-net %q: IPv6 is always off", b)
+		}
+		o.BlockNet = append(o.BlockNet, p.Masked())
+	}
+	if o.DNS, err = netip.ParseAddrPort(dns); err != nil {
+		a, err := netip.ParseAddr(dns)
+		if err != nil {
+			return nil, fmt.Errorf("--dns %q: use an address such as 1.1.1.1", dns)
+		}
+		o.DNS = netip.AddrPortFrom(a, 53)
+	}
+	return o, nil
+}
+
+func parseDestination(s string) (destination, error) {
+	bad := fmt.Errorf("--allow-net %q: use HOST:PORT, for example api.example.com:443", s)
+	host, port, ok := strings.Cut(s, ":")
+	n, err := strconv.ParseUint(port, 10, 16)
+	if !ok || host == "" || err != nil || n == 0 {
+		return destination{}, bad
+	}
+	d := destination{Port: uint16(n)}
+	if a, err := netip.ParseAddr(host); err == nil {
+		if a.IsLinkLocalUnicast() || a.IsLoopback() || a.IsUnspecified() || a.IsMulticast() {
+			return d, fmt.Errorf("--allow-net %q: this address is never reachable from a sandbox", s)
+		}
+		d.Addr = a
+		return d, nil
+	}
+	d.Name = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, r := range d.Name {
+		if !(r == '-' || r == '.' || r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z') {
+			return d, bad
+		}
+	}
+	return d, nil
+}
+
+func size(s string, def int64) (int64, error) {
+	if s == "" {
+		return def, nil
+	}
+	mult := int64(1)
+	t := strings.TrimSuffix(strings.ToLower(s), "b")
+	for suffix, m := range map[string]int64{"k": 1 << 10, "m": 1 << 20, "g": 1 << 30} {
+		if v, ok := strings.CutSuffix(t, suffix); ok {
+			t, mult = v, m
+			break
+		}
+	}
+	n, err := strconv.ParseInt(t, 10, 64)
+	if err != nil || n <= 0 || n > (1<<50)/mult || n*mult < 16<<20 {
+		return 0, fmt.Errorf("%q is not a size of at least 16m, such as 512m or 2g", s)
+	}
+	return n * mult, nil
+}
+
+// Profile is what the history and lists call this kind of run.
+func (o *Options) Profile() string {
+	switch {
+	case !o.Container:
+		return "function"
+	case o.Strict:
+		return "strict"
+	}
+	return "container"
+}
+
+type discard struct{}
+
+func (discard) Write(p []byte) (int, error) { return len(p), nil }
+
+var ErrRoot = errors.New("--user: nothing runs as root in box; choose another user")
+
+// HelperErrors is where the watcher and guard complain. In the background there is nobody to read it.
+func HelperErrors(o *Options) io.Writer {
+	if o.Detached {
+		return nil
+	}
+	return os.Stderr
+}
