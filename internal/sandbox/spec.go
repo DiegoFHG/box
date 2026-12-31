@@ -61,8 +61,8 @@ func writeFiles(dir, id string, o *options.Options, n *network.Network) error {
 		dns, hosts = fmt.Sprintf("%-64s\n", strings.TrimSpace(dns)), hosts+strings.Repeat("\n", max(0, 256-len(hosts)))
 	}
 	files := map[string]string{"resolv.conf": dns, "hosts": hosts, "hostname": id + "\n"}
-	if o.GatewayTrust != nil {
-		files["ca.pem"] = string(o.GatewayTrust)
+	for n, b := range o.GatewayFiles {
+		files[n] = string(b)
 	}
 	if o.Container {
 		for name, text := range files {
@@ -119,8 +119,8 @@ func spec(id, dir string, o *options.Options, image containerd.Image, waiter, li
 		for _, f := range []string{"resolv.conf", "hosts", "hostname"} {
 			mounts = append(mounts, specs.Mount{Destination: "/etc/" + f, Type: "bind", Source: filepath.Join(dir, f), Options: []string{"rbind", "ro"}})
 		}
-		if o.GatewayTrust != nil {
-			mounts = append(mounts, specs.Mount{Destination: trustInside, Type: "bind", Source: filepath.Join(dir, "ca.pem"), Options: []string{"rbind", "ro"}})
+		for n := range o.GatewayFiles {
+			mounts = append(mounts, specs.Mount{Destination: filesInside + "/" + n, Type: "bind", Source: filepath.Join(dir, n), Options: []string{"rbind", "ro"}})
 		}
 	}
 	for _, f := range o.Folders {

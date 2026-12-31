@@ -4,13 +4,13 @@
 package sandbox
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,7 +35,7 @@ import (
 const secretUsage = "use: box secret, box secret add NAME HOST..., or box secret remove NAME; see: box help"
 
 // Where programs look for the authorities that they trust.
-var trustVariables = []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "DENO_CERT", "AWS_CA_BUNDLE"}
+var trustVariables = []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "DENO_CERT", "AWS_CA_BUNDLE", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH"}
 
 const trustInside = filesInside + "/ca.pem"
 
@@ -67,12 +67,10 @@ func addSecret(args []string) (int, error) {
 	fs.Func("header", "", func(v string) error { s.Headers = append(s.Headers, v); return nil })
 	fs.Func("query", "", func(v string) error { s.Query = append(s.Query, v); return nil })
 	fs.BoolVar(&s.Path, "path", false, "")
-	region := ""
-	fs.StringVar(&region, "aws", "", "")
 	var places []string
 	for len(args) > 0 { // options may stand anywhere
 		if err := fs.Parse(args); err != nil {
-			return 2, fmt.Errorf("%w; the options here are --header NAME, --query NAME, --path and --aws REGION", err)
+			return 2, fmt.Errorf("%w; the options here are --header NAME, --query NAME and --path", err)
 		}
 		if args = fs.Args(); len(args) > 0 {
 			places, args = append(places, args[0]), args[1:]
@@ -84,83 +82,62 @@ func addSecret(args []string) (int, error) {
 	name := places[0]
 	s.Name = name
 	for _, p := range places[1:] {
-		var hosts []secrets.Host
-		var err error
-		if region != "" {
-			hosts, err = secrets.AWSHosts(p, region)
-		} else {
-			hosts = make([]secrets.Host, 1)
-			hosts[0], err = secrets.ParseHost(p)
-		}
+		h, err := secrets.ParseHost(p)
 		if err != nil {
 			return 2, err
 		}
-		for _, h := range hosts {
-			if !slices.Contains(s.Hosts, h) {
-				s.Hosts = append(s.Hosts, h)
-			}
+		if !slices.Contains(s.Hosts, h) {
+			s.Hosts = append(s.Hosts, h)
 		}
 	}
-	if region != "" {
-		s.AWS = &secrets.AWS{Region: region}
-		text, err := readAWS()
-		if err != nil {
-			return 125, err
-		}
-		if err := s.AWSKeys(text); err != nil {
-			return 2, err
-		}
-	} else {
-		value, err := readSecret(name)
-		if err != nil {
-			return 125, err
-		}
-		s.Value = value
+	text, err := readSecret(name)
+	if err != nil {
+		return 125, err
 	}
+	if err := s.Read(text); err != nil {
+		return 2, err
+	}
+	s.Hosts = secrets.OlderNames(s.Hosts)
 	if err := s.Save(); err != nil {
 		return 2, err
 	}
-	fmt.Printf("%s is kept; use it with: box run --secret %s\n", name, name)
+	fmt.Printf("%s is kept. %s\nUse it with: box run --secret %s\n", name, s.Kinds(), name)
 	return 0, nil
-}
-
-func readAWS() (text string, err error) {
-	if !isTerminal(0) {
-		return readSecret("")
-	}
-	for _, n := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN (Enter if there is none)"} {
-		v, err := readSecret(n)
-		if err != nil {
-			return "", err
-		}
-		n, _, _ = strings.Cut(n, " ")
-		text += n + "=" + v + "\n"
-	}
-	return text, nil
 }
 
 // readSecret takes the key from standard input, so that it is in no list of processes and no shell history.
 func readSecret(name string) (string, error) {
 	fd := int(os.Stdin.Fd())
-	if t, err := unix.IoctlGetTermios(fd, unix.TCGETS); err == nil {
-		quiet := *t
-		quiet.Lflag &^= unix.ECHO
-		if err := unix.IoctlSetTermios(fd, unix.TCSETSF, &quiet); err != nil {
-			return "", err
-		}
-		defer func() {
-			unix.IoctlSetTermios(fd, unix.TCSETSF, t)
-			fmt.Fprintln(os.Stderr)
-		}()
-		fmt.Fprintf(os.Stderr, "Value of %s (not shown): ", name)
-		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-		if err != nil && line == "" {
-			return "", errors.New("no value given")
-		}
-		return strings.TrimRight(line, "\r\n"), nil
+	t, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	if err != nil {
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
+		return string(b), err
 	}
-	b, err := io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
-	return strings.TrimRight(string(b), "\r\n"), err
+	quiet := *t
+	quiet.Lflag &^= unix.ECHO
+	if err := unix.IoctlSetTermios(fd, unix.TCSETSF, &quiet); err != nil {
+		return "", err
+	}
+	defer func() {
+		unix.IoctlSetTermios(fd, unix.TCSETSF, t) // also drops what was not read, so that the shell does not get it
+		fmt.Fprintln(os.Stderr)
+	}()
+	fmt.Fprintf(os.Stderr, "Paste %s (not shown), then press Enter: ", name)
+	text, b := "", make([]byte, 8<<10)
+	for len(text) < 64<<10 {
+		if secrets.Complete(text) { // more lines may be on their way
+			more, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 300)
+			if more == 0 || err != nil && err != unix.EINTR {
+				break
+			}
+		}
+		n, err := os.Stdin.Read(b)
+		text += string(b[:n])
+		if err != nil {
+			break
+		}
+	}
+	return text, nil
 }
 
 func listSecrets(asJSON bool) (int, error) {
@@ -212,7 +189,7 @@ func useSecrets(o *options.Options) error {
 			}
 			taken[v] = n
 		}
-		for _, h := range s.Hosts {
+		for _, h := range s.Reaches() {
 			o.GatewayNames[h.Name] = true
 			if !slices.Contains(o.GatewayPorts, h.Port) {
 				o.GatewayPorts = append(o.GatewayPorts, h.Port)
@@ -243,32 +220,31 @@ func secretsKey(o *options.Options) (all []secrets.Secret, err error) {
 type gateway struct {
 	config   secrets.Config
 	env      []string
-	defaults []string // unless the user or the image says otherwise
-	trust    []byte   // the authorities that the sandbox trusts
+	defaults []string          // unless the user or the image says otherwise
+	files    map[string][]byte // for the sandbox, besides the variables
 	keep     *os.File
 	cmd      *exec.Cmd
 }
 
 func newGateway(ctx context.Context, client *containerd.Client, image containerd.Image, id string, o *options.Options) (*gateway, error) {
-	g := &gateway{config: secrets.Config{Ports: o.GatewayPorts, DNS: o.DNS, Blocked: network.Blocked(o.BlockNet)}}
+	g := &gateway{files: map[string][]byte{}, config: secrets.Config{Ports: o.GatewayPorts, DNS: o.DNS, Blocked: network.Blocked(o.BlockNet)}}
 	for _, n := range o.Secrets {
 		s, err := secrets.Load(n)
 		if err != nil {
 			return nil, err
 		}
-		for _, h := range s.Hosts {
+		for _, h := range s.Reaches() {
 			if !o.GatewayNames[h.Name] || !slices.Contains(o.GatewayPorts, h.Port) {
 				return nil, fmt.Errorf("the secret %s was changed just now; try again", n)
 			}
 		}
-		w := secrets.NewSwap(s)
-		g.config.Secrets = append(g.config.Secrets, w)
-		if s.AWS != nil {
-			g.env = append(g.env, "AWS_ACCESS_KEY_ID="+w.StandinID, "AWS_SECRET_ACCESS_KEY="+w.Standin)
-			g.defaults = append(g.defaults, "AWS_REGION="+s.AWS.Region, "AWS_DEFAULT_REGION="+s.AWS.Region)
-		} else {
-			g.env = append(g.env, n+"="+w.Standin)
+		w, env, files, err := s.Prepare(filesInside)
+		if err != nil {
+			return nil, err
 		}
+		g.config.Secrets = append(g.config.Secrets, w)
+		g.env, g.defaults = append(g.env, env...), append(g.defaults, s.Defaults()...)
+		maps.Copy(g.files, files)
 	}
 	var names []string
 	for n := range o.GatewayNames {
@@ -282,7 +258,7 @@ func newGateway(ctx context.Context, client *containerd.Client, image containerd
 	if err != nil {
 		return nil, fmt.Errorf("look into the image: %w", err)
 	}
-	g.trust = append(append(roots, '\n'), secrets.PEM(g.config.Cert)...)
+	g.files["ca.pem"] = append(append(roots, '\n'), secrets.PEM(g.config.Cert)...)
 	return g, nil
 }
 

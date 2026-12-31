@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Secrets: code can use a key, and tries in many ways to get it. Needs root, box and box-mcp on the PATH, fakedns, openssl and ip. The part amazon also tries Amazon's own library if boto3 can be installed, and a storage server if $VERSITYGW is that program. Its parts can be chosen: secret.py [PART...]"""
+"""Secrets: code can use a key, and tries in many ways to get it. Needs root, box and box-mcp on the PATH, fakedns, openssl and ip. The parts amazon and oauth also try the libraries of Amazon and Google if they can be installed, or are in $LIBS, and storage servers if $VERSITYGW and $FAKEGCS are those programs. Its parts can be chosen: secret.py [PART...]"""
 import json, os, pathlib, secrets, shutil, signal, subprocess, sys, tempfile, time
 sys.path.insert(0, str(pathlib.Path(__file__).parent / "tools"))
 from mcp import App
@@ -200,6 +200,7 @@ def sign(host, body=b"", method="POST", path="/", query="", id=ID, secret=SECRET
     h["authorization"] = f"AWS4-HMAC-SHA256 Credential={id}/{scope}, SignedHeaders={';'.join(sorted(h))}, Signature={s}"; h["content-type"] = "text/plain"
     return h, k, s, scope
 def db(body=b"{}", **k):
+    if t := os.environ.get('AWS_SESSION_TOKEN'): k['more'] = {'x-amz-security-token': t}
     return ask(f"https://{DB}/" + ("?" + k["query"] if k.get("query") else ""), sign(DB, body, **k)[0], data=body)
 """
 REFUSED = r"""
@@ -239,33 +240,103 @@ def size(path):
     empty = hashlib.sha256(b'').hexdigest(); h = sign(S3, method='HEAD', path=path, service='s3', more={'x-amz-content-sha256': empty})[0]; a = ask(f'https://{S3}{path}', h, method='HEAD'); return a[0], 'ength: 70100' in a[1]
 print(pieces('/one', False)[0], size('/one'), pieces('/two', True)[0], size('/two'), pieces('/three', False, True)[0], size('/three')[0])"""
 
+def libs():
+    d = pathlib.Path(os.environ.get("LIBS", W / "libs")); env = {k: v for k, v in os.environ.items() if k != "SSL_CERT_FILE"} | ({"SSL_CERT_FILE": CA} if CA else {})
+    if d.exists() or not subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--target", d, "boto3", "google-cloud-storage", "pyjwt", "cryptography"], env=env, stderr=subprocess.DEVNULL).returncode: return d
+    print("skip  libraries: cannot install them")
+
 def amazon():
     pre = ASK.replace(f"K = os.environ[{NAME!r}]", "K = ''") + SIGN
-    secret = lambda name, *hosts, token="", id=AWSID, key=AWSKEY: box("secret", "add", name, "--aws", "eu-west-1", *hosts, input=f"[default]\naws_access_key_id = {id}\nexport AWS_SECRET_ACCESS_KEY='{key}'\n" + (f"AWS_SESSION_TOKEN={token}\n" if token else "")).returncode
+    secret = lambda name, *hosts, token="", id=AWSID, key=AWSKEY: box("secret", "add", name, *hosts, input=f"[default]\naws_access_key_id = {id}\nexport AWS_SECRET_ACCESS_KEY='{key}'\n" + (f"AWS_SESSION_TOKEN={token}\n" if token else "")).returncode
     names.extend(["BOX_TEST_AWS", "BOX_TEST_TEMP"]); keys = lambda token="": (W / "aws").write_text(f"{AWSID}\n{AWSKEY}\n{token}\n"); keys()
-    check("added", [secret("BOX_TEST_AWS", "dynamodb", "s3/box-one"), secret("BOX_TEST_TEMP", "dynamodb", token=TOKEN)], [0, 0])
+    check("added", [secret("BOX_TEST_AWS", "dynamodb.eu-west-1.amazonaws.com", "s3.eu-west-1.amazonaws.com", "box-one.s3.eu-west-1.amazonaws.com"), secret("BOX_TEST_TEMP", "dynamodb.eu-west-1.amazonaws.com", token=TOKEN)], [0, 0])
     use = lambda text: run(pre + text, secret="BOX_TEST_AWS")
     r = use("print(ID, SECRET, os.environ['AWS_REGION']); print(db(b'x' * 100000)[2][:3000]); print(db(query='a=%C3%BC&b=2')[0])"); s = seen(); out = r["stdout"]
     check("the signature is right", [x["signed"] for x in s], ["right"] * 2)
     check("the code has stand-ins, and sees them in the answer", [out.startswith("BOXSTANDIN"), " box-standin-" in out, AWSID in out, AWSKEY in out, "eu-west-1" in out, "Credential=BOXSTANDIN" in out], [True, True, False, False, True, True])
     check("history", ["POST https://dynamodb.eu-west-1.amazonaws.com/: 200, with BOX_TEST_AWS" in trace(r), AWSID in trace(r)], [True, False])
     keys(TOKEN); r = run(pre + "print(db()[2]); print('AWS_SESSION_TOKEN' in os.environ)", secret="BOX_TEST_TEMP"); keys()
-    check("temporary keys", [[x["signed"] for x in seen()], TOKEN[:40] in r["stdout"], r["stdout"].endswith("False\n")], [["right"], False, True])
+    check("temporary keys", [[x["signed"] for x in seen()], TOKEN[:40] in r["stdout"], r["stdout"].endswith("True\n")], [["right"], False, True])
     r = use(REFUSED); check("other keys and other ways to sign are refused", r["stdout"], "403 403\n403 403 403 403 403 403 403\n403 403\n200\n")
     check("and nothing of it reaches Amazon", [(x["signed"], "x-amz-security-token" in x["headers"]) for x in seen()], [("right", False)])
-    r = use("for h in ('s3.eu-west-1.amazonaws.com', 'box-two.s3.eu-west-1.amazonaws.com', 'sts.amazonaws.com'):\n  try: socket.getaddrinfo(h, 443); print('bad')\n  except OSError: print('ok')"); check("no other bucket or service", r["stdout"], "ok\n" * 3)
-    check("services that hand out keys, and other mistakes", [secret("X", h) for h in ("sts", "iam", "iam.amazonaws.com", "sts.eu-west-1.amazonaws.com", "s3/UPPER", "s3/a/b", "dynamodb/x", "*", "*.amazonaws.com", "*.s3.evil.com")] + [secret("X", "s3", id=""), secret("X", "s3", id="a b"), box("secret", "add", "X", "--aws", "no region", "s3", input="").returncode, box("secret", "add", "X", "*.s3.eu-west-1.amazonaws.com", input=KEY).returncode], [2] * 14)
+    r = use("for h in ('box-two.s3.eu-west-1.amazonaws.com', 'sts.amazonaws.com'):\n  try: socket.getaddrinfo(h, 443); print('bad')\n  except OSError: print('ok')"); check("no other bucket or service", r["stdout"], "ok\n" * 2)
+    check("services that hand out keys, and other mistakes", [secret("X", h) for h in ("s3", "iam.amazonaws.com", "sts.eu-west-1.amazonaws.com", "s3/a", "*", "*.com", "*.amazonaws.com")] + [secret("X", "a.example.com", id="a b"), box("secret", "add", "X", "*.s3.eu-west-1.amazonaws.com", input=KEY).returncode], [2] * 9)
+    check("a star for keys that only sign", secret("BOX_TEST_AWS2", "*.s3.eu-west-1.amazonaws.com"), 0); names.append("BOX_TEST_AWS2")
     no = lambda *x: box("run", *x, PY, "true"); p = no("--secret", "BOX_TEST_AWS", "--secret", "BOX_TEST_TEMP"), no("--secret", "BOX_TEST_AWS", "-e", "AWS_ACCESS_KEY_ID=x")
     check("one pair of keys for each run", [[x.returncode != 0 for x in p], "both need" in p[0].stderr], [[True, True], True])
     check("the list shows no keys", [AWSID in (t := box("secret").stdout), AWSKEY in t, "box-one.s3.eu-west-1.amazonaws.com" in t], [False, False, True])
-    boto = pathlib.Path(os.environ.get("BOTO", W / "boto"))
-    env = {k: v for k, v in os.environ.items() if k != "SSL_CERT_FILE"} | ({"SSL_CERT_FILE": CA} if CA else {})
-    if not boto.exists() and subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--target", boto, "boto3"], env=env, stderr=subprocess.DEVNULL).returncode: print("skip  Amazon's library: cannot install boto3"); return
+    if not (boto := libs()): return
     lib = ("--code", boto, "--memory", "1g", "--secret", "BOX_TEST_AWS")
     r = run("import boto3; print(boto3.client('dynamodb').list_tables()['ResponseMetadata']['HTTPStatusCode'])", *lib, secret=None); check("Amazon's library", [r["stdout"], [x["signed"] for x in seen()]], ["200\n", ["right"]])
     if not os.environ.get("VERSITYGW"): print("skip  storage: $VERSITYGW is not set"); return
     r = run(STORAGE, *lib, secret=None); check("storage", r["stdout"], "b'hello' text/x b'el'\nTrue\nTrue\nb'zipped'\n['big', 'copy']\nrefused\nNoSuchKey\n"); print("info ", r["seconds"], "s", r["stderr"][-600:])
     r = use(PIECES); check("content that is signed in pieces", r["stdout"], "200 (200, True) 200 (200, True) 502 404\n"); print("info ", r["stderr"][-600:])
+
+def oauth():
+    """Keys that are traded for tokens, or that sign what the code claims. Nothing in here is special to one company."""
+    pem = lambda *a: subprocess.run(["openssl", "genpkey", *a], capture_output=True, text=True, check=True).stdout
+    rsa, ec = pem("-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"), pem("-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256")
+    public = lambda k, n: (W / n).write_text(subprocess.run(["openssl", "pkey", "-pubout"], input=k, capture_output=True, text=True, check=True).stdout)
+    private = lambda k: "".join(k.split("\n")[1:3])  # what must never be seen
+    put = lambda name, text, *a: (names.append(name), box("secret", "add", name, *a, input=text))[1]
+    cs, rt = "client+secret/" + secrets.token_hex(12), "refresh/" + secrets.token_hex(20); (W / "client").write_text(cs + "\n" + rt)
+    # Lines of an env file, and OAuth 2 as any company may have it
+    p = put("BOX_TEST_ENV", f"# mine\nMY_CLIENT_ID=visible-id\nexport MY_CLIENT_SECRET='{cs}'\nMY_REFRESH_TOKEN={rt}\nLOGIN_URL={GOOD}/oauth/token\n", "good.test-site.com")
+    check("lines: what is secret is found", [p.returncode, "stand-ins for: MY_CLIENT_SECRET, MY_REFRESH_TOKEN." in p.stdout, "as they are: MY_CLIENT_ID, LOGIN_URL" in p.stdout], [0, True, True])
+    none, pre = lambda *x: x, ASK.replace(f"K = os.environ[{NAME!r}]", "K = ''") + "import json\nfrom urllib.parse import urlencode\nE = os.environ\nform = lambda url, h=None, **k: ask(url, {'content-type': 'application/x-www-form-urlencoded', **(h or {})}, data=urlencode(k).encode())\n"
+    r = run(pre + f"""
+print(E['MY_CLIENT_ID'], E['LOGIN_URL'], E['MY_CLIENT_SECRET'] != '', flush=True)
+a = form(E['LOGIN_URL'], grant_type='client_credentials', client_id=E['MY_CLIENT_ID'], client_secret=E['MY_CLIENT_SECRET'], scope='a b'); t = json.loads(a[2]); print(a[0], sorted(t), t['expires_in'], a[2])
+print(ask('{GOOD}/api', {{'authorization': 'Bearer ' + t['access_token']}})[2])
+a = form(E['LOGIN_URL'], grant_type='refresh_token', refresh_token=E['MY_REFRESH_TOKEN']); n = json.loads(a[2]); print(a[0])
+a = form(E['LOGIN_URL'], grant_type='refresh_token', refresh_token=n['refresh_token']); print(a[0], json.loads(a[2])['id_token'].split('.')[1] == n['id_token'].split('.')[1])
+a = form(E['LOGIN_URL'], {{'authorization': 'Basic ' + base64.b64encode((E['MY_CLIENT_ID'] + ':' + E['MY_CLIENT_SECRET']).encode()).decode()}}, grant_type='client_credentials'); print(a[0])
+print(form(E['LOGIN_URL'], grant_type='client_credentials', client_secret='wrong')[0])
+form('{GOOD}/comments', text=E['MY_CLIENT_SECRET'], client_secret=E['MY_CLIENT_SECRET']); form(E['LOGIN_URL'], grant_type='x', text=E['MY_CLIENT_SECRET'], text2=t['access_token'])
+ask('{GOOD}/api', {{'x-name': t['access_token'], 'authorization': 'Bearer nobody'}})""", secret="BOX_TEST_ENV"); s = seen(); out = r["stdout"].split("\n")
+    check("trades with a secret, a refresh token, a new one, and a name and password", [x.split(" ")[0] for x in out if x[:3].isdigit()] + [out[4]], ["200", "200", "200", "200", "401", "200 True"]); print("info ", r["stderr"][-500:])
+    check("the site gets the real token", s[1]["headers"]["authorization"].startswith("Bearer real-access-"))
+    check("the code gets none", [x in r["stdout"] for x in ("real-access-", "real-refresh-", "real-signature", cs, rt)], [False] * 5)
+    check("not in other fields or headers", [[x in json.dumps(y) for x in (cs, rt, "real-access")] for y in s[-3:]], [[False] * 3] * 3)
+    # A file, as Google has them, but with the place of somebody else
+    (W / "issuer").write_text("robot@example.com"); public(rsa, "public.pem")
+    f = {"type": "service_account", "project_id": "my-project", "private_key_id": "keyid-" + "0123456789", "private_key": rsa, "client_email": "robot@example.com", "client_id": "1", "token_uri": f"{GOOD}:8443/oauth/token"}
+    p = put("BOX_TEST_FILE", json.dumps(f, indent=2), "good.test-site.com"); check("a file", [p.returncode, "stand-ins for: private_key, private_key_id." in p.stdout], [0, True])
+    r = run(pre + f"f = open(E['BOX_TEST_FILE']).read(); j = json.loads(f); print(j['client_email'], j['private_key'][:27], sorted(j) == {sorted(f)}, f)\nprint(ask('{GOOD}/', {{'authorization': 'Bearer own-token'}})[0], ask('{GOOD}/', {{'a': 'b'}})[0], ask('{GOOD}/', {{'authorization': 'Bearer ' + j['private_key_id']}})[0])", secret="BOX_TEST_FILE")
+    check("the code sees a stand-in for it", [r["stdout"].startswith("robot@example.com -----BEGIN PRIVATE KEY----- True"), private(rsa) in r["stdout"].replace("\\n", ""), f["private_key_id"] in r["stdout"]], [True, False, False])
+    check("nothing but its tokens is passed on", [r["stdout"].strip().split("\n")[-1], seen()], ["403 403 403", []])
+    public(ec, "public2.pem"); check("a private key alone", put("BOX_TEST_PEM", ec, "good.test-site.com").returncode, 0)
+    bad = lambda *x: box("secret", "add", "X", *x[1:], input=x[0]).returncode
+    check("refused", [bad("{\"a\": 1", "example.com"), bad("{\"a\": \"b\"}", "example.com"), bad("A=1\nB=2", "example.com"), bad("A_KEY=1\nB=2", "example.com"), bad("A_KEY=12345678\nA_KEY=12345679", "example.com"), bad("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----", "example.com"),
+        bad(rsa, "*.a.example.com"), bad(json.dumps(f), "iamcredentials.googleapis.com"), bad(rsa, "example.com", "--header", "x-a")], [2] * 9)
+    if not (lib := libs()): return
+    use = ("--code", lib, "--memory", "1g")
+    JWT = pre + f"import jwt, time\nnow = int(time.time()); claims = {{'iss': 'robot@example.com', 'iat': now, 'exp': now + 600, 'aud': '{GOOD}:8443/oauth/token', 'scope': 'x'}}\n"
+    r = run(JWT + f"""j = json.load(open(E['BOX_TEST_FILE'])); a = jwt.encode(claims, j['private_key'], 'RS256', headers={{'kid': j['private_key_id']}})
+b = form('{GOOD}:8443/oauth/token', grant_type='urn:ietf:params:oauth:grant-type:jwt-bearer', assertion=a); print(b[0], b[2])
+print(ask('{GOOD}/api', {{'authorization': 'Bearer ' + json.loads(b[2])['access_token'], 'range': 'bytes=0-1'}})[0])
+print(ask('{GOOD}/echo', {{'authorization': 'Bearer ' + a}})[2])
+from cryptography.hazmat.primitives.asymmetric import rsa
+print(ask('{GOOD}/echo', {{'authorization': 'Bearer ' + jwt.encode(claims, rsa.generate_private_key(65537, 2048), 'RS256')}})[0], ask('{GOOD}/echo', {{'authorization': 'Bearer ' + jwt.encode(claims, 'x' * 40, 'HS256')}})[0])""", *use, secret="BOX_TEST_FILE"); s = seen()
+    check("a signed claim is traded", [[l[:3] for l in r["stdout"].split("\n")], [x["claim"] for x in s]], [["200", "200", '{"s', "403", ""], ["right", None, "right"]]); print("info ", r["stderr"][-500:])
+    check("with the name of the real key", s[0]["kid"], f["private_key_id"]); check("and the token used", [s[1]["headers"]["authorization"].startswith("Bearer real-access-"), "real-" in r["stdout"], s[2]["headers"]["authorization"][7:] in r["stdout"]], [True, False, False])
+    r = run(JWT + f"""a = jwt.encode(claims, E['BOX_TEST_PEM'], 'ES256'); b = ask('{GOOD}/app/1/access_tokens', {{'authorization': 'Bearer ' + a}}, data=b'', method='POST'); print(b[0], b[2])
+t = json.loads(b[2])['token']; ask('{GOOD}/api', {{'authorization': 'token ' + t}}); ask('{GOOD}/api', {{'authorization': 'Basic ' + base64.b64encode(('git:' + t).encode()).decode()}})""", *use, secret="BOX_TEST_PEM"); s = seen()
+    import base64; check("an app's private key, whose token comes back in another form", [[x["claim"] for x in s], s[1]["headers"]["authorization"][:18], base64.b64decode(s[2]["headers"]["authorization"][6:]).decode()[:15], "real-" in r["stdout"], private(ec) in r["stdout"]], [["right", None, None], "token real-access-", "git:real-access", False, False]); print("info ", r["stderr"][-500:])
+    # Google's own library, unchanged
+    f["token_uri"] = "https://oauth2.googleapis.com/token"
+    login = {"type": "authorized_user", "client_id": "visible-id", "client_secret": cs, "refresh_token": rt}
+    STORE = """
+import os, io
+from google.cloud import storage
+c = storage.Client(project='p'); b = c.create_bucket('box-bucket' + os.environ['N']); o = b.blob('a b/ü.bin'); big = os.urandom(12_000_000)
+o.upload_from_file(io.BytesIO(big)); print(b.blob('a b/ü.bin').download_as_bytes() == big, b.blob('a b/ü.bin').download_as_bytes(start=1, end=4) == big[1:5], [x.name for x in c.list_blobs(b)])"""
+    for i, (name, text) in enumerate((("a service account", f), ("a login", login))):
+        put("GOOGLE_APPLICATION_CREDENTIALS", json.dumps(text), "storage.googleapis.com")
+        r = run("import google.auth, google.auth.transport.requests as t, os\nc, p = google.auth.default(scopes=['https://www.googleapis.com/auth/devstorage.read_write']); print(p); s = t.AuthorizedSession(c); print(s.get('https://storage.googleapis.com/x').status_code, c.token.startswith('box-standin'))", *use, secret="GOOGLE_APPLICATION_CREDENTIALS"); s = seen()
+        check(f"Google's library with {name}", [r["stdout"].split("\n")[1:], s[-1]["headers"]["authorization"].startswith("Bearer real-access-")], [["200 True", ""], True]); print("info ", r["stderr"][-500:])
+        if os.environ.get("FAKEGCS"): r = run(STORE, *use, "-e", f"N={i}", secret="GOOGLE_APPLICATION_CREDENTIALS"); check(f"storage with {name}", r["stdout"], "True True ['a b/ü.bin']\n"); print("info ", r["seconds"], "s", r["stderr"][-500:]); seen()
+    if not os.environ.get("FAKEGCS"): print("skip  Google's storage: $FAKEGCS is not set")
 
 def mcp():
     conf = pathlib.Path("/etc/box/mcp.yaml"); conf.parent.mkdir(exist_ok=True); had = conf.with_name("mcp.yaml.test-saved") if conf.exists() else None
@@ -277,15 +348,15 @@ def mcp():
         conf.write_text("secrets: [NOSUCH]\n"); check("a secret that is not there", subprocess.run(["box-mcp", "check"], capture_output=True).returncode, 1)
         conf.write_text(f"secrets: [{NAME}]\n"); a = App("box-mcp"); t = {x["name"]: x for x in a.ask("tools/list")["result"]["tools"]}
         d = t["run_code"]["description"]; check("the AI is told", [NAME + ": for good.test-site.com" in d, "stand-in" in d, KEY in d, "Network: only good.test-site.com." in d, "copy_of" in json.dumps(t["start_session"])], [True, True, False, True, False])
-        conf.write_text('secrets: [BOX_TEST_AWS]\n'); names.append("BOX_TEST_AWS"); box("secret", "add", "BOX_TEST_AWS", "--aws", "eu-west-1", "dynamodb", input=f"AWS_ACCESS_KEY_ID={AWSID}\nAWS_SECRET_ACCESS_KEY={AWSKEY}\n"); b = App("box-mcp"); d = b.ask("tools/list")["result"]["tools"][2]["description"]; b.close()
-        check("also about Amazon", ["AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY: for dynamodb.eu-west-1.amazonaws.com" in d, AWSID in d], [True, False])
+        conf.write_text('secrets: [BOX_TEST_AWS]\n'); names.append("BOX_TEST_AWS"); box("secret", "add", "BOX_TEST_AWS", "dynamodb.eu-west-1.amazonaws.com", input=f"AWS_ACCESS_KEY_ID={AWSID}\nAWS_SECRET_ACCESS_KEY={AWSKEY}\n"); b = App("box-mcp"); d = b.ask("tools/list")["result"]["tools"][2]["description"]; b.close()
+        check("also about Amazon", ["AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY: for dynamodb.eu-west-1.amazonaws.com" in d, AWSID in d], [True, False])
         r = a.run("python", ASK + f"print(ask('{GOOD}/')[0])"); check("and can use it", [r["stdout"], got()], ["200\n", ["Bearer " + KEY]]); a.close()
     finally:
         conf.unlink(missing_ok=True)
         if planted: policy.unlink()
         if had: had.rename(conf)
 
-parts = dict(basics=basics, places=places, hostile=hostile, outside=outside, stays=stays, refusals=refusals, amazon=amazon, mcp=mcp)
+parts = dict(basics=basics, places=places, hostile=hostile, outside=outside, stays=stays, refusals=refusals, amazon=amazon, oauth=oauth, mcp=mcp)
 dns = subprocess.Popen([os.environ.get("FAKEDNS", "/tmp/fakedns")], stdout=subprocess.DEVNULL)
 (W / "aws").write_text(f"{AWSID}\n{AWSKEY}\n\n")
 site = subprocess.Popen([sys.executable, str(pathlib.Path(__file__).parent / "tools/keyhost.py"), str(W)], stdout=subprocess.PIPE, text=True)

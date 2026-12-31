@@ -63,8 +63,8 @@ type Config struct {
 // Swap is a secret, and what the sandbox has in its place.
 type Swap struct {
 	Secret
-	Standin   string
-	StandinID string // for Amazon
+	Parts  []*part
+	tokens *tokens
 }
 
 // Note is one request, for the history.
@@ -84,15 +84,6 @@ func NewStandin(value string) string {
 		text = "box-standin-" + text[12:]
 	}
 	return text
-}
-
-// NewSwap makes the stand-ins for one run.
-func NewSwap(s *Secret) Swap {
-	w := Swap{Secret: *s, Standin: NewStandin(s.Value)}
-	if s.AWS != nil {
-		w.StandinID = newStandinID(s.AWS.ID)
-	}
-	return w
 }
 
 // NewAuthority makes a certificate authority for one sandbox. It can vouch only for these hosts.
@@ -149,6 +140,18 @@ func Serve() error {
 	d := json.NewDecoder(in)
 	if err := d.Decode(&g.Config); err != nil {
 		return err
+	}
+	for i := range g.Secrets {
+		g.Secrets[i].tokens = &tokens{}
+		for _, p := range g.Secrets[i].Parts {
+			if p.Use == forClaims {
+				k, err := privateKey(p.Standin)
+				if err != nil {
+					return err
+				}
+				p.public = k.Public()
+			}
+		}
 	}
 	if err := g.vouch(); err != nil {
 		return err
@@ -225,7 +228,7 @@ func (g *gateway) vouch() (err error) {
 func (g *gateway) certificate(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	name := strings.ToLower(h.ServerName)
 	if !hostRule.MatchString(name) || len(name) > 253 || !slices.ContainsFunc(g.Secrets, func(s Swap) bool {
-		return slices.ContainsFunc(s.Hosts, func(h Host) bool { return h.Matches(name, h.Port) })
+		return slices.ContainsFunc(s.Reaches(), func(h Host) bool { return h.Matches(name, h.Port) })
 	}) {
 		return nil, errors.New("not a host of a secret")
 	}
@@ -254,7 +257,7 @@ func (g *gateway) certificate(h *tls.ClientHelloInfo) (*tls.Certificate, error) 
 // swaps are the secrets for one host.
 func (g *gateway) swaps(h Host) (list []*Swap) {
 	for i := range g.Secrets {
-		if slices.ContainsFunc(g.Secrets[i].Hosts, func(s Host) bool { return s.Matches(h.Name, h.Port) }) {
+		if slices.ContainsFunc(g.Secrets[i].Reaches(), func(s Host) bool { return s.Matches(h.Name, h.Port) }) {
 			list = append(list, &g.Secrets[i])
 		}
 	}
@@ -269,6 +272,9 @@ type target struct {
 	swaps []*Swap
 	used  []string
 	hints []string
+
+	traded, claimed bool          // so the answer may have a token
+	once            []pairOfTexts // made for this request
 }
 
 func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -281,6 +287,8 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "box: "+why, code)
 	}
 	switch {
+	case handsOut.MatchString(h.Name):
+		refuse(http.StatusForbidden, "this service hands out real keys")
 	case len(t.swaps) == 0 || err != nil || !strings.EqualFold(asked.Hostname(), h.Name) || asked.Port() != "" && asked.Port() != strconv.Itoa(int(port)):
 		refuse(http.StatusMisdirectedRequest, "no secret is for this host")
 	case r.Method == http.MethodTrace || r.Method == http.MethodConnect:
@@ -305,9 +313,12 @@ func (f final) Unwrap() http.ResponseWriter { return f.ResponseWriter }
 
 func targetOf(r *http.Request) *target { return r.Context().Value(targetKey{}).(*target) }
 
-// sent tells whether a key itself goes to this host, and could come back.
+// sent tells whether a key itself may go to this host in any request, and could come back.
 func (t *target) sent() bool {
-	return slices.ContainsFunc(t.swaps, func(s *Swap) bool { return s.AWS == nil })
+	return slices.ContainsFunc(t.swaps, func(s *Swap) bool {
+		h, ok := s.tokenHost()
+		return ok && h == t.host || slices.ContainsFunc(s.Parts, func(p *part) bool { return p.Use == anywhere })
+	})
 }
 
 func (g *gateway) rewrite(p *httputil.ProxyRequest) {
@@ -316,60 +327,68 @@ func (g *gateway) rewrite(p *httputil.ProxyRequest) {
 	if t.host.Port != 443 {
 		out.Host = t.host.String()
 	}
+	out.Header.Del("Grpc-Accept-Encoding") // compressed answers could not be checked
 	if t.sent() {
 		for _, n := range []string{"Range", "If-Range"} { // pieces of an answer could hide a key
 			out.Header.Del(n)
 		}
 		out.Header.Set("Accept-Encoding", "identity") // so can compression
 	}
+	if tokenPath.MatchString(out.URL.Path) { // the answer may have to be read
+		out.Header.Set("Accept-Encoding", "identity")
+	}
 	for _, s := range t.swaps {
-		if s.AWS != nil {
-			continue // see transport
-		}
-		found := false
-		where := s.Headers
-		if len(where) == 0 && len(s.Query) == 0 && !s.Path {
-			where = Headers
-		}
-		for name, values := range out.Header {
-			for i, v := range values {
-				swapped := swapHeader(v, s.Standin, s.Value)
-				if swapped == v {
-					continue
-				}
-				if !slices.ContainsFunc(where, func(n string) bool { return strings.EqualFold(n, name) }) {
-					t.hints = append(t.hints, "the stand-in of "+s.Name+" was in the header "+name+", where it is not replaced")
-					continue
-				}
-				values[i], found = swapped, true
+		for _, p := range s.Parts {
+			h, ok := s.tokenHost()
+			if atPlace := ok && h == t.host; (p.Use == anywhere || p.Use == forTokens && atPlace) && s.put(t, out, p) && !slices.Contains(t.used, s.Name) {
+				t.used = append(t.used, s.Name)
 			}
-		}
-		if strings.Contains(out.URL.RawQuery, s.Standin) {
-			parts := strings.Split(out.URL.RawQuery, "&")
-			for i, part := range parts {
-				name, v, _ := strings.Cut(part, "=")
-				if !strings.Contains(v, s.Standin) {
-					continue
-				}
-				if !slices.Contains(s.Query, name) {
-					t.hints = append(t.hints, "the stand-in of "+s.Name+" was in the parameter "+name+", where it is not replaced")
-					continue
-				}
-				parts[i], found = name+"="+strings.ReplaceAll(v, s.Standin, url.QueryEscape(s.Value)), true
-			}
-			out.URL.RawQuery = strings.Join(parts, "&")
-		}
-		if path := out.URL.EscapedPath(); strings.Contains(path, s.Standin) {
-			if u, err := url.Parse(strings.ReplaceAll(path, s.Standin, url.PathEscape(s.Value))); s.Path && err == nil {
-				out.URL.Path, out.URL.RawPath, found = u.Path, u.RawPath, true
-			} else {
-				t.hints = append(t.hints, "the stand-in of "+s.Name+" was in the path, where it is not replaced")
-			}
-		}
-		if found {
-			t.used = append(t.used, s.Name)
 		}
 	}
+}
+
+// put replaces the stand-in of one part wherever that is right.
+func (s *Swap) put(t *target, out *http.Request, p *part) (found bool) {
+	where := s.Headers
+	if len(where) == 0 && len(s.Query) == 0 && !s.Path {
+		where = Headers
+	}
+	for name, values := range out.Header {
+		for i, v := range values {
+			swapped := swapHeader(v, p.Standin, p.Value)
+			if swapped == v {
+				continue
+			}
+			if !slices.ContainsFunc(where, func(n string) bool { return strings.EqualFold(n, name) }) {
+				t.hints = append(t.hints, "the stand-in of "+p.Name+" was in the header "+name+", where it is not replaced")
+				continue
+			}
+			values[i], found = swapped, true
+		}
+	}
+	if strings.Contains(out.URL.RawQuery, p.Standin) {
+		parts := strings.Split(out.URL.RawQuery, "&")
+		for i, x := range parts {
+			name, v, _ := strings.Cut(x, "=")
+			if !strings.Contains(v, p.Standin) {
+				continue
+			}
+			if !slices.Contains(s.Query, name) {
+				t.hints = append(t.hints, "the stand-in of "+p.Name+" was in the parameter "+name+", where it is not replaced")
+				continue
+			}
+			parts[i], found = name+"="+strings.ReplaceAll(v, p.Standin, url.QueryEscape(p.Value)), true
+		}
+		out.URL.RawQuery = strings.Join(parts, "&")
+	}
+	if path := out.URL.EscapedPath(); strings.Contains(path, p.Standin) {
+		if u, err := url.Parse(strings.ReplaceAll(path, p.Standin, url.PathEscape(p.Value))); s.Path && err == nil {
+			out.URL.Path, out.URL.RawPath, found = u.Path, u.RawPath, true
+		} else {
+			t.hints = append(t.hints, "the stand-in of "+p.Name+" was in the path, where it is not replaced")
+		}
+	}
+	return found
 }
 
 // swapHeader also looks into "Basic", which hides a name and a password in base64.
@@ -382,16 +401,14 @@ func swapHeader(v, from, to string) string {
 	return strings.ReplaceAll(v, from, to)
 }
 
-type pair struct{ real, standin string }
-
-// pairs are all texts that must not come back.
-func (t *target) pairs() (all []pair) {
+// texts are all that must not come back.
+func (t *target) texts() []pairOfTexts {
+	all := slices.Clone(t.once)
 	for _, s := range t.swaps {
-		all = append(all, pair{s.Value, s.Standin})
-		if s.AWS != nil {
-			all = append(all, pair{s.AWS.ID, s.StandinID})
-			if s.AWS.Token != "" {
-				all = append(all, pair{s.AWS.Token, strings.Repeat("x", len(s.AWS.Token))})
+		all = append(all, s.tokens.list()...)
+		for _, p := range s.Parts {
+			if p.Use != forClaims { // of another length, and never sent
+				all = append(all, pairOfTexts{p.Value, p.Standin})
 			}
 		}
 	}
@@ -407,7 +424,14 @@ func (g *gateway) clean(r *http.Response) error {
 	if r.StatusCode == http.StatusSwitchingProtocols {
 		return errors.New("the host changed the protocol")
 	}
-	for _, s := range t.pairs() {
+	if t.traded || t.claimed && tokenPath.MatchString(r.Request.URL.Path) {
+		if r.StatusCode < 300 {
+			if err := hideTokens(r, t); err != nil {
+				return err
+			}
+		}
+	}
+	for _, s := range t.texts() {
 		inHeaders := func(h http.Header) {
 			for _, values := range h {
 				for i, v := range values {
@@ -452,7 +476,9 @@ func (g *gateway) note(r *http.Request, result string) {
 		name = strings.TrimSuffix(t.host.String(), ":443")
 	}
 	for _, s := range g.Secrets { // whatever it is, no key goes into the history
-		path, result = strings.ReplaceAll(path, url.PathEscape(s.Value), s.Standin), strings.ReplaceAll(result, s.Value, s.Standin)
+		for _, p := range s.Parts {
+			path, result = strings.ReplaceAll(path, url.PathEscape(p.Value), p.Standin), strings.ReplaceAll(result, p.Value, p.Standin)
+		}
 	}
 	cut := func(s string) string { return s[:min(len(s), maxNote)] }
 	g.mu.Lock()

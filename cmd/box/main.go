@@ -55,8 +55,8 @@ A secret is a key for an API, which box adds to requests outside the sandbox. Co
                                     only these hosts ever get the key, over https. It replaces an older one
                   --header NAME     put it into this header only, not the usual ones such as Authorization
                   --query NAME      or into this parameter of the URL; --path: or anywhere in the URL's path
-                  --aws REGION      a pair of keys for Amazon. HOST can then also be a service such as
-                                    dynamodb, s3/BUCKET, or s3 for all buckets
+                  It also takes several NAME=VALUE lines, or a JSON or PEM file: ... < key.json. Secret parts
+                  are found by their names, and used the way each request shows: sent, traded or signed
   box secret, box secret remove NAME
 
 A box.yaml lists what goes into an image; only from is needed. Then: box run NAME

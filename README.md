@@ -108,34 +108,41 @@ Code often needs a key for an API, and code that has a key can give it away. Wit
 
 Inside, the variable `EXAMPLE_API_KEY` holds a stand-in: random text, new for each run. The code uses it like the real key, with any ordinary library. Requests to `api.example.com` go through a small process outside the sandbox, which puts the key in place of the stand-in and sends them on. A stand-in is worth nothing anywhere else.
 
-- **Hosts.** A key only ever goes to the hosts given with it, by their exact names, over HTTPS with the certificate checked. `--secret` lets the code reach these hosts and nothing more; add `--allow-net` or `--net internet` for others. Private addresses stay blocked.
-- **Places.** The stand-in is replaced in the headers where keys usually go: `Authorization` (also with a name and password), `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `X-Auth-Token`, `X-Auth-Key` and `Private-Token`. For an API that wants it elsewhere, say so when you add it: `--header NAME`, `--query NAME` for a parameter of the URL, or `--path`. It is never replaced in other places, such as the text of a message, because code could then publish the key through the API itself. `box trace` says when a stand-in was in the wrong place.
-- **Answers.** If the API repeats the key, box puts the stand-in back. For that it asks for answers that are not compressed, and refuses compressed ones.
+**Give it whatever you have.** box takes a key as it is, and does not ask which company it is from:
+
+| You give | The code gets |
+|---|---|
+| a key, or a private key (PEM) | a stand-in, in the variable with the name of the secret |
+| `NAME=VALUE` lines, as in an `.env` file or `~/.aws/credentials` | the same variables, with stand-ins for the secret ones |
+| a JSON file, such as one for a service account | the same file with stand-ins, and its place in the variable with the name of the secret |
+
+Secret parts are found by their names, which have KEY, SECRET, TOKEN, PASS, CREDENTIAL or PRIVATE in them. Everything else is shown to the code, and `box secret add` lists what it found, so have a look at that.
+
+    aws configure export-credentials --format env | sudo box secret add STORAGE my-bucket.s3.eu-west-1.amazonaws.com
+    sudo box secret add GOOGLE_APPLICATION_CREDENTIALS storage.googleapis.com < service-account.json
+
+**How a request uses a key** is seen from the request. There are three standard ways, and the libraries inside work unchanged:
+- **The key is sent.** The stand-in is replaced in the headers where keys usually go: `Authorization` (also with a name and password), `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `X-Auth-Token`, `X-Auth-Key` and `Private-Token`. For an API that wants it elsewhere, say so when you add it: `--header NAME`, `--query NAME` for a parameter of the URL, or `--path`. It is never replaced in other places, such as the text of a message, because code could then publish the key through the API itself. `box trace` says when a stand-in was in the wrong place.
+- **The key is traded for a token** that lasts an hour or so (OAuth 2). box puts the real key into the trade, and the code gets a stand-in for the token too. If the trade happens at another host, add that host as well, unless the file names it.
+- **The key signs.** box signs again with the real one: whole requests (AWS Signature Version 4, which many storage services use), or a signed claim (JWT). For the first, the names must be like `X_ACCESS_KEY_ID` and `X_SECRET_ACCESS_KEY`.
+
+If a company has its own way of signing, box cannot know it. The code then sends something made with a stand-in, and the company refuses it.
+
+- **Hosts.** A key only ever goes to the hosts given with it, by their exact names, over HTTPS with the certificate checked. `--secret` lets the code reach these hosts and nothing more; add `--allow-net` or `--net internet` for others. Private addresses stay blocked. Only keys that sign whole requests may have a star, such as `*.s3.eu-west-1.amazonaws.com`. That is all buckets of everybody, so name the bucket if you can.
+- **Only your account.** With keys that are only traded or only sign, requests that do not use them are refused. So code cannot bring its own keys to carry data away.
+- **Services that hand out keys,** such as Amazon's `sts` and `iam` and Google's `iamcredentials`, are refused. box knows only the best known ones, so give a key few rights.
+- **Answers.** If the API repeats the key, box puts the stand-in back. For keys that are sent, it asks for whole answers that are not compressed, and refuses compressed ones.
 - **History.** `box trace` lists every request: method, address without parameters, and result.
 - **Cost.** About 6 ms per start, compared with `--net internet`, and one more process while it runs.
 - **Where it works.** Functions, `--container`, [sessions](#sessions), `box ready` and [AI apps](#for-ai-apps). Not with `--snapshot`, `box build`, or copies of a session.
-- **Where it is kept.** In `/var/lib/box/secrets`, readable by root only and not encrypted. `box secret` lists the names and hosts, never the keys. Adding one again replaces it for new runs; what runs already keeps the old one until it ends.
+- **Where it is kept.** In `/var/lib/box/secrets`, readable by root only and not encrypted. `box secret` lists the names and hosts, never the keys. Adding one again replaces it for new runs; what runs already keeps the old one until it ends. box does not renew temporary keys that you give it.
 
 What it does not do:
 - The code can still use the key for all that the API allows, as long as it runs. Give it a key with few rights and a spending limit.
 - An API that shows the key in a changed form, for example encoded or in pieces, can give it away. So can one that lets people read back the headers they sent, at another host.
-- These do not work with the stand-in: web sockets, keys in the body of a request, and programs that accept only a certain certificate. Java programs do not trust box's certificate, because Java keeps its own list.
+- These do not work with a stand-in: web sockets, keys in the body of other requests, links signed in the URL (presigned), streams where each event is signed, and programs that accept only a certain certificate. A signed request can have up to 32 MB, except for S3. Java programs do not trust box's certificate, because Java keeps its own list.
 
-### Keys for Amazon (AWS)
-Amazon's keys are never sent. Each request is signed with them, so there is nothing to replace. Instead, the code signs with a stand-in, and box signs the request again with the real key:
-
-    aws configure export-credentials --format env | sudo box secret add STORAGE --aws eu-west-1 s3/my-bucket dynamodb
-    sudo box run --secret STORAGE --code ./my-code my-image python3 app.py
-
-Amazon's libraries find the stand-ins and the region by themselves, in `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION`. Without the first command, box asks for the keys. It also takes the lines of `~/.aws/credentials`, and temporary keys with a session token, which it does not renew.
-
-- **What it reaches.** Only what you list: a service such as `dynamodb`, `s3/BUCKET`, `s3` for all buckets, or a full host name. Name the buckets if you can. With `s3`, code could write to a bucket of someone else, as far as the key's own rights allow.
-- **Only this account.** Requests that are not signed, or signed with other keys, are refused. So code cannot bring its own keys to carry data away.
-- **Not `sts` and `iam`.** These hand out real keys, so box refuses them. Some other services can do so for a purpose of their own, such as `ecr` for its registry. Rights that the key does not have cannot be used, so give it few.
-- **Limits.** For services other than S3, a request can have up to 32 MB. Links signed in the URL (presigned), signatures of the kind SigV4A, and streams where each event is signed do not work.
-- It also works for storage that copies S3, with its host name. One run can have one pair of keys.
-
-The sandbox trusts one more certificate authority, made for this run and used only for these hosts. Its key stays outside. Python, Node.js, curl, Git and most others find it through variables such as `SSL_CERT_FILE`, which box sets unless you do. They then use the image's own list of authorities, plus this one.
+The sandbox trusts one more certificate authority, made for this run and used only for these hosts. Its key stays outside. Python, Node.js, curl, Git, gRPC and most others find it through variables such as `SSL_CERT_FILE`, which box sets unless you do. They then use the image's own list of authorities, plus this one.
 
 ## For AI apps
 
@@ -384,7 +391,7 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
     ./test/json.sh                                                # results, writable folder, files handed back, 600 starts, about 60 s, also needs fakedns
     ./test/mcp.py                                                 # the server for AI apps, about 60 s, also needs fakedns, Python and sudo
     ./test/session.py                                             # sessions and their copies, about 100 s, also needs Python; its parts can run side by side
-    ./test/secret.py                                              # secrets, and code that tries to get them, about 45 s, also needs fakedns, Python, openssl and ip; with boto3 and a storage server it tries more, see the top of the file
+    ./test/secret.py                                              # secrets, and code that tries to get them, about 100 s, also needs fakedns, Python, openssl and ip; with the libraries of Amazon and Google and two storage servers it tries more, see the top of the file
     ./test/build.py                                               # building images, about 65 s, also needs fakedns, Python, ip and dpkg-deb; --real installs from the real sites
     ./test/snapshot.sh                                            # saved functions, about 60 s, also needs fakedns
     ./test/trace.sh                                               # histories, about 40 s

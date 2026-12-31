@@ -71,7 +71,7 @@ type Options struct {
 	GatewayPorts []uint16
 	GatewayText  []string // for people
 	GatewayEnv   func(have []string) []string
-	GatewayTrust []byte
+	GatewayFiles map[string][]byte
 
 	Memory int64
 	Disk   int64

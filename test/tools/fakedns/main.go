@@ -13,7 +13,7 @@ import (
 
 func main() {
 	z := map[string][4]byte{"good.test-site.com": {1, 1, 1, 1}, "other.test-site.com": {9, 9, 9, 9}, "rebind.evil.com": {10, 77, 0, 10}, "meta.evil.com": {169, 254, 169, 254}, "ownpublic.company.com": {198, 51, 100, 7},
-		"dynamodb.eu-west-1.amazonaws.com": {1, 1, 1, 1}, "s3.eu-west-1.amazonaws.com": {5, 5, 5, 5}, "box-one.s3.eu-west-1.amazonaws.com": {5, 5, 5, 5}, "box-two.s3.eu-west-1.amazonaws.com": {5, 5, 5, 5}}
+		"dynamodb.eu-west-1.amazonaws.com": {1, 1, 1, 1}, "oauth2.googleapis.com": {1, 1, 1, 1}, "storage.googleapis.com": {1, 1, 1, 1}, "s3.eu-west-1.amazonaws.com": {5, 5, 5, 5}, "box-one.s3.eu-west-1.amazonaws.com": {5, 5, 5, 5}, "box-two.s3.eu-west-1.amazonaws.com": {5, 5, 5, 5}}
 	pc, err := net.ListenPacket("udp", "127.0.0.1:5399")
 	if err != nil {
 		panic(err)

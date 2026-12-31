@@ -42,15 +42,15 @@ func (h Host) Matches(name string, port uint16) bool {
 	return h.Port == port && (h.Name == name || many && len(name) > len(rest) && strings.HasSuffix(name, rest))
 }
 
-// Secret is one key. Name is also the variable that holds the stand-in inside.
+// Secret is one key, or what belongs to it.
 type Secret struct {
 	Name    string    `json:"name"`
-	Value   string    `json:"value"`
+	Items   []Item    `json:"items,omitempty"`
+	File    string    `json:"file,omitempty"` // JSON; then the variable with this name says where it is
 	Hosts   []Host    `json:"hosts"`
 	Headers []string  `json:"headers,omitempty"` // instead of the usual ones
 	Query   []string  `json:"query,omitempty"`
 	Path    bool      `json:"path,omitempty"`
-	AWS     *AWS      `json:"aws,omitempty"`
 	Time    time.Time `json:"time"`
 }
 
@@ -65,7 +65,7 @@ func ValidName(name string) bool { return nameRule.MatchString(name) }
 
 func path(name string) string { return filepath.Join(dir, name+".json") }
 
-// ParseHost reads HOST or HOST:PORT.
+// ParseHost reads HOST or HOST:PORT. Whether a star is right is for check to say.
 func ParseHost(s string) (h Host, err error) {
 	name, port, ok := strings.Cut(s, ":")
 	n := uint64(443)
@@ -73,7 +73,7 @@ func ParseHost(s string) (h Host, err error) {
 		n, err = strconv.ParseUint(port, 10, 16)
 	}
 	h = Host{strings.ToLower(name), uint16(n)}
-	if err != nil || n == 0 || n == 53 || len(h.Name) > 253 || !hostRule.MatchString(h.Name) {
+	if err != nil || n == 0 || n == 53 || len(h.Name) > 253 || !hostRule.MatchString(strings.TrimPrefix(h.Name, "*.")) {
 		return h, fmt.Errorf("%q: use a full host name, such as api.example.com, with :PORT if it is not 443", s)
 	}
 	return h, nil
@@ -86,21 +86,17 @@ func (s *Secret) check() error {
 	if len(s.Hosts) == 0 {
 		return errors.New("name the hosts that may get it, such as api.example.com")
 	}
-	if len(s.Value) < minLength || len(s.Value) > maxLength {
-		return fmt.Errorf("a secret has %d to %d characters, and this one has %d", minLength, maxLength, len(s.Value))
-	}
-	for _, c := range []byte(s.Value) {
-		if c < '!' || c > '~' {
-			return errors.New("a secret has only letters, digits and signs, without spaces or line breaks")
-		}
+	if err := s.checkParts(); err != nil {
+		return err
 	}
 	for _, h := range s.Hosts {
-		if strings.HasPrefix(h.Name, "*") && (s.AWS == nil || !manyBuckets.MatchString(h.Name)) {
-			return fmt.Errorf("%q: use a full host name", h.Name)
+		if handsOut.MatchString(h.Name) {
+			return fmt.Errorf("%s: this service hands out real keys, so code could get one there", h.Name)
 		}
-	}
-	if s.AWS != nil {
-		return s.checkAWS()
+		// Only a key that is never sent may go to hosts that nobody has checked.
+		if strings.HasPrefix(h.Name, "*") && (strings.Count(h.Name, ".") < 3 || slices.ContainsFunc(s.parts(), func(p *part) bool { return p.Use != forSign })) {
+			return fmt.Errorf("%q: use full host names. A star works only for keys that sign requests, such as *.s3.eu-west-1.amazonaws.com", h.Name)
+		}
 	}
 	for _, h := range s.Headers {
 		if !headerRule.MatchString(h) || slices.ContainsFunc([]string{"Host", "Content-Length", "Transfer-Encoding", "Connection"}, func(n string) bool { return strings.EqualFold(n, h) }) {
@@ -186,12 +182,23 @@ func Remove(name string) error {
 	return err
 }
 
-// Variables are what the sandbox gets for this secret, besides the region.
-func (s *Secret) Variables() []string {
-	if s.AWS != nil {
-		return []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+// Variables are what the sandbox gets for this secret.
+func (s *Secret) Variables() (names []string) {
+	for _, i := range s.Items {
+		names = append(names, i.Var)
 	}
-	return []string{s.Name}
+	if s.File != "" {
+		names = append(names, s.Name)
+	}
+	return names
+}
+
+// Reaches are all hosts that a run with this secret asks through box.
+func (s *Secret) Reaches() []Host {
+	if h, ok := s.tokenHost(); ok && !slices.Contains(s.Hosts, h) {
+		return append(slices.Clone(s.Hosts), h)
+	}
+	return s.Hosts
 }
 
 // Names are the hosts for people, with the port only if it is an unusual one.
@@ -202,10 +209,13 @@ func (s *Secret) Names() (names []string) {
 	return names
 }
 
+// Plain tells whether this is one key that is sent as it is.
+func (s *Secret) Plain() bool { return len(s.Items) == 1 && !isPEM(s.Items[0].Value) }
+
 // Where says in words where the key is put.
 func (s *Secret) Where() string {
-	if s.AWS != nil {
-		return "signature"
+	if !s.Plain() {
+		return "right place, as each request needs it"
 	}
 	var parts []string
 	if len(s.Headers) > 0 {

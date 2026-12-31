@@ -184,7 +184,7 @@ func Run(o *options.Options) (code int, err error) {
 			return 125, err
 		}
 		defer gate.stop()
-		o.GatewayEnv, o.GatewayTrust = gate.variables, gate.trust
+		o.GatewayEnv, o.GatewayFiles = gate.variables, gate.files
 	}
 	starting, cancel := context.WithCancel(ctx)
 	defer cancel()
