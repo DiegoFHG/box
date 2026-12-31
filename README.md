@@ -20,8 +20,38 @@ Build with `./build.sh`, which installs `/usr/local/bin/box`, then run `box chec
 - `--code` copies the folder to `/code`, read-only, and starts there. Links that lead out of the folder lead nowhere. Everything in it can be read by the function, whatever the permissions on the server.
 - The image and the code are packed into read-only files that only gVisor reads. No process on the server opens files for the sandbox, and none of the server's folders is visible.
 - The first run of an image prepares it, which takes a few seconds and as much disk space as the unpacked image (`/var/lib/box/packed`). It is removed when an image is prepared after the original was deleted from containerd. Copies of code are kept for a day in `/var/lib/box/code`.
-- A function runs as nobody, without privileges (and so does gVisor itself on the server), and writes only to `/tmp` (256 MB, in memory). It gets 512 MB, 1 CPU, 256 processes and 10 seconds. With `-t` there is no time limit.
+- A function runs as nobody, without privileges (and so does gVisor itself on the server), and writes only to `/tmp` (256 MB, in memory), and to `/work` if you ask for it. It gets 512 MB, 1 CPU, 256 processes and 10 seconds. With `-t` there is no time limit.
 - If gVisor itself asks Linux for something it never should, Linux stops it at once. box reports that as `killed by rule gvisor`. It is a sign of an attack on gVisor, or of a bug in it.
+
+## Results for programs and AIs
+    mkdir results
+    box run --json --out ./results --code ./my-code python:3.13-slim python3 app.py
+
+`--json` prints one JSON object when the run ends, and nothing else on standard output. This one is spread over several lines to be readable:
+
+```json
+{"run": "9b87edced6ff", "ended": "finished", "exit_code": 0, "message": "finished, exit code 0",
+ "stdout": "done\n", "stderr": "", "seconds": 0.033, "peak_memory_mb": 9, "network": "off",
+ "files": [{"name": "result.csv", "bytes": 120}]}
+```
+
+- `ended` says why: `finished`, `timeout`, `memory`, `killed_by_rule`, `stopped` (somebody asked), `not_started` (for example, no such program) or `box_failed`. `exit_code` is null unless it is `finished`. The exit code of `box` itself is the same as without `--json`.
+- Of long output you get the first and last 10 KB, and the same of errors. `output_cut` then gives the real sizes, and `box logs RUN` shows the latest 8 to 16 MB. That copy goes away with the run's history.
+- `blocked` lists names and addresses that the network rules refused, so that an AI need not try them again. With the network off, no lookup gets far enough to be listed; `network` says `off`.
+- `peak_memory_mb` includes gVisor's own memory. It is left out where Linux does not report it.
+- The `launch-rate` rule only adds a line to `warnings`, because harmless scripts can start many programs in a second. If a policy file has a `kill` list, that list counts.
+- Mistakes in the command line itself are not JSON: they go to standard error, with exit code 2.
+- Everything in `stdout`, `stderr`, `blocked` and `files` can be made up by the program. Treat it as untrusted, also when an AI reads it.
+
+**A writable folder.** With `--work`, the function starts in `/work` (256 MB, in memory), which holds a copy of the code. The original does not change. `/tmp` and `/work` count towards the memory limit.
+
+**Files handed back.** `--out FOLDER` does the same, and saves what is in `/work/out` at the end to that folder on the server, which must exist and be empty.
+- Only ordinary files arrive, at most 1000 and 256 MB, never links or special rights. They belong to the owner of the folder.
+- Nothing is shared: the files are sent at the end of the output. So a run that is killed or runs out of time hands back none.
+- Programs left in the background end with the main one, as always, before the files are read.
+- Treat the files as untrusted.
+
+For faster starts, give `box ready` the same options, except `--out`: `box ready -n 3 --json --work --code ./my-code python:3.13-slim`. `--work` and `--out` cannot be combined with `--snapshot`.
 
 ## Ordinary containers
     box run --container alpine:3.22 echo hello
@@ -61,7 +91,7 @@ Most images work this way. Programs that expect root at their start need one of 
 - `-p` lets others connect in; it does not let the program connect out. Without an address in front, the port is open on every address of the server, as in Docker. `127.0.0.1:` limits it to the server itself. Only TCP.
 - The program sees box's address as the caller, not the visitor's own.
 - `box stop` uses the signal the image asks for and kills after 10 seconds.
-- `box logs` works for `-d` runs and keeps the latest 8 to 16 MB.
+- `box logs` works for `-d` runs (and for `--json` runs with long output) and keeps the latest 8 to 16 MB.
 - Nothing starts again by itself after a reboot or a crash.
 
 ## Faster starts
@@ -171,7 +201,7 @@ Every run records program launches with their arguments, connection attempts wit
 |---|---|---|
 | `ptrace`: trying to control or read another process | killed | killed |
 | `lost-events`: something could not be recorded | killed | killed, also when the history is full |
-| `launch-rate`: more than 100 programs in a second | recorded | killed |
+| `launch-rate`: more than 100 programs in a second | recorded | killed; with `--json`, recorded |
 | Launching a program that is not on your list, or whose file was changed during the run (`--only-program PATH`) | killed | killed |
 | gVisor itself does something it never should | killed by Linux | killed by Linux |
 | Its rules disappear from the server's firewall | killed | killed |
@@ -222,6 +252,7 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
 ## Tests
     go build -o /tmp/fakedns ./test/tools/fakedns && ./test/attack.sh   # escape attempts, about 40 s
     ./test/function.sh                                            # functions, about 40 s, also needs fakedns, gcc and erofs-utils
+    ./test/json.sh                                                # results, writable folder, files handed back, 600 starts, about 60 s, also needs fakedns
     ./test/snapshot.sh                                            # saved functions, about 60 s, also needs fakedns
     ./test/trace.sh                                               # histories, about 40 s
     ./test/ready.sh                                               # ready sandboxes, about 25 s

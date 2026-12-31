@@ -41,6 +41,7 @@ type holder struct {
 	stdin   chan io.Reader
 	in      io.Reader
 	out     [2]atomic.Pointer[os.File]
+	collect *collector // with --out, set before the first of out
 }
 
 func newHolder(id string, o *options.Options) (*holder, error) {
@@ -75,6 +76,9 @@ type output struct {
 
 func (w output) Write(b []byte) (int, error) {
 	if f := w.h.out[w.i].Load(); f != nil {
+		if w.i == 0 && w.h.collect != nil {
+			return w.h.collect.Write(b)
+		}
 		return f.Write(b)
 	}
 	w.h.once.Do(func() { close(w.h.waiting) }) // the waiting program says that it is there
@@ -248,6 +252,14 @@ func (h *holder) begin(c protocol.Command) error {
 // start turns the ready sandbox into the run that was asked for.
 func (h *holder) start(id string, o *options.Options, hist *history.Record, image containerd.Image, ctx context.Context) error {
 	o.Args, o.Entrypoint, o.Env, o.Workdir, o.Stdin, o.Time = h.order.Args, h.order.Entrypoint, h.order.Env, h.order.Workdir, h.order.Stdin, h.order.Time
+	o.JSON, o.Out = h.order.JSON, h.order.Out
+	if o.Out != "" {
+		var err error
+		if h.collect, err = newCollector(o.Out, h.files[1]); err != nil {
+			return err
+		}
+		o.Mark = h.collect.mark
+	}
 	s, err := image.Spec(ctx)
 	if err != nil {
 		return err
@@ -266,7 +278,7 @@ func (h *holder) start(id string, o *options.Options, hist *history.Record, imag
 		h.feed(o.Stdin)
 		return nil
 	}
-	return h.begin(protocol.Command{Args: args, Env: o.Env, Dir: o.Workdir, Stdin: o.Stdin})
+	return h.begin(protocol.Command{Args: args, Env: o.Env, Dir: o.Workdir, Stdin: o.Stdin, Work: o.Work, Mark: o.Mark})
 }
 
 // signals passes on what the run receives, and reports when the run itself is gone.
@@ -285,12 +297,12 @@ func (h *holder) signals(sig chan<- os.Signal) <-chan struct{} {
 	return gone
 }
 
-func (h *holder) answer(code int) {
-	h.conn.Write([]byte{byte(code)})
-	h.conn.Close()
-	for _, f := range h.files {
+func (h *holder) answer(code int, id string) {
+	for _, f := range h.files { // first, so that whoever reads the output sees its end
 		f.Close()
 	}
+	h.conn.Write(append([]byte{byte(code)}, id...))
+	h.conn.Close()
 }
 
 func (h *holder) unanswered() {

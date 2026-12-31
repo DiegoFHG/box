@@ -28,6 +28,8 @@ func main() {
 			err = runGuard()
 		case "inside":
 			err = waitInside()
+		case "now":
+			err = startNow(os.Args[2:])
 		}
 	}
 	if err != nil {

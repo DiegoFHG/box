@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -40,7 +41,7 @@ import (
 const (
 	packedDirPath = "/var/lib/box/packed"
 	codeDirPath   = "/var/lib/box/code"
-	packVersion   = "1" // change it when images are packed differently
+	packVersion   = "2" // change it when images are packed differently
 
 	partsInside = "/.box"
 	filesInside = "/.box/run"
@@ -105,7 +106,7 @@ func packImage(ctx context.Context, client *containerd.Client, image containerd.
 
 // prepareImage adds the places that box fills when a sandbox starts.
 func prepareImage(tree *erofs.Tree, workdir string) {
-	for _, d := range []string{"/proc", "/sys", "/dev", "/run", "/tmp", options.CodeInside, partsInside} {
+	for _, d := range []string{"/proc", "/sys", "/dev", "/run", "/tmp", options.CodeInside, protocol.WorkInside, partsInside} {
 		tree.Folder(d)
 	}
 	if workdir != "" {
@@ -275,6 +276,13 @@ func functionConfig(image containerd.Image, o *options.Options) oci.SpecOpts {
 		}
 		if o.Code != "" {
 			s.Process.Cwd = options.CodeInside
+		}
+		if o.Work && !o.Held {
+			b, err := json.Marshal(protocol.Command{Args: args, Dir: o.Workdir, Stdin: true, Work: true, Mark: o.Mark})
+			if err != nil {
+				return err
+			}
+			s.Process.Args = []string{waiterPath, "now", string(b)}
 		}
 		return nil
 	}

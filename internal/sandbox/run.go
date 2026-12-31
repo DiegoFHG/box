@@ -94,6 +94,7 @@ func Run(o *options.Options) (code int, err error) {
 	}
 	defer published.close()
 	id := state.NewID()
+	o.ID = id
 	dir, err := state.Claim(id)
 	if err != nil {
 		return 125, err
@@ -110,7 +111,8 @@ func Run(o *options.Options) (code int, err error) {
 	if err != nil {
 		return 125, errors.Join(fmt.Errorf("history: %w", err), os.RemoveAll(dir))
 	}
-	ended := "" // why the run ended, for the history
+	ended, why := "", protocol.EndBox // why the run ended, for the history
+	peak := func() int64 { return 0 }
 	finished := false
 	defer func() {
 		defer hist.F.Close()
@@ -123,7 +125,7 @@ func Run(o *options.Options) (code int, err error) {
 				ended += ": " + err.Error()
 			}
 		}
-		err = errors.Join(err, history.Finish(id, protocol.Event{Result: ended, Code: &code}))
+		err = errors.Join(err, history.Finish(id, protocol.Event{Result: ended, Code: &code, Why: why, Memory: peak()}))
 		if hold != nil {
 			hold.unanswered()
 		}
@@ -170,6 +172,13 @@ func Run(o *options.Options) (code int, err error) {
 		err error
 	}
 	var packed *packs
+	var collect *collector
+	if o.Out != "" {
+		if collect, err = newCollector(o.Out, o.Stdout()); err != nil {
+			return 125, err
+		}
+		o.Mark = collect.mark
+	}
 	files := []containerd.NewContainerOpts{containerd.WithImage(image)}
 	if o.Container {
 		files = append(files, containerd.WithNewSnapshot(id, image))
@@ -241,7 +250,13 @@ func Run(o *options.Options) (code int, err error) {
 		return 125, fmt.Errorf("create sandbox: %w", err)
 	}
 
-	var stdout, stderr, messages io.Writer = os.Stdout, os.Stderr, os.Stderr
+	var stdout, stderr, messages io.Writer = o.Stdout(), o.Stderr(), os.Stderr
+	if collect != nil {
+		stdout = collect
+	}
+	if o.JSON {
+		messages = io.Discard // the result says it
+	}
 	if o.Detached {
 		l, err := openLog(id)
 		if err != nil {
@@ -312,10 +327,15 @@ func Run(o *options.Options) (code int, err error) {
 			return 125, err
 		}
 	}
+	if !o.Container {
+		secondStage(starting, int(task.Pid()))
+	}
 	if err := task.Start(starting); err != nil {
+		why = protocol.EndStart
 		return 127, fmt.Errorf("start program: %w", err)
 	}
 	started()
+	peak = memoryPeak(int(task.Pid()))
 	if len(o.Ports) > 0 {
 		published.serve(netw.IP, o.Ports)
 	}
@@ -353,7 +373,7 @@ func Run(o *options.Options) (code int, err error) {
 		close(stop)
 		<-stopped
 		if err == errNotUsed {
-			ended = "not used"
+			ended, why = "not used", protocol.EndFinished
 			return 0, nil
 		}
 		if hold.conn != nil {
@@ -376,19 +396,23 @@ func Run(o *options.Options) (code int, err error) {
 					ended += ": " + err.Error()
 				}
 			}
-			if ferr := history.Finish(id, protocol.Event{Result: ended, Code: &code}); ferr != nil {
+			if ferr := history.Finish(id, protocol.Event{Result: ended, Code: &code, Why: why, Memory: peak()}); ferr != nil {
 				code, err = 125, errors.Join(err, ferr)
 			}
 			finished = true
 			if err != nil {
 				fmt.Fprintln(messages, "box:", err)
 			}
-			hold.answer(code)
+			hold.answer(code, id)
 		}()
 		if err := hold.start(id, o, hist, image, ctx); err != nil {
 			return 125, err
 		}
 		clientGone = hold.signals(sig)
+		collect = hold.collect
+		if o.JSON {
+			messages = io.Discard
+		}
 	}
 	resize := func() {
 		if tty != nil {
@@ -443,19 +467,19 @@ func Run(o *options.Options) (code int, err error) {
 				saved = true
 			}
 		case <-clientGone:
-			clientGone, reason = nil, "interrupted: box itself was stopped"
+			clientGone, reason, why = nil, "interrupted: box itself was stopped", protocol.EndStopped
 			task.Kill(ctx, syscall.SIGKILL)
 		case <-grace:
 			task.Kill(ctx, syscall.SIGKILL)
 		case <-limit:
-			reason = fmt.Sprintf("stopped: out of time (%s)", o.Time)
-			if err := task.Kill(ctx, syscall.SIGKILL); err != nil && !errdefs.IsNotFound(err) {
+			reason, why = fmt.Sprintf("stopped: out of time (%s)", o.Time), protocol.EndTimeout
+			if err := task.Kill(ctx, syscall.SIGKILL); err != nil && !errdefs.IsNotFound(err) && !gone(sandbox) {
 				return 125, fmt.Errorf("could not stop the sandbox: %w", err)
 			}
 		case err := <-rulesChanged:
 			exposed = true
 			hist.Add(protocol.Event{Type: "kill", Result: protocol.RuleText[protocol.RuleFirewall]})
-			if kerr := task.Kill(ctx, syscall.SIGKILL); kerr != nil && !errdefs.IsNotFound(kerr) {
+			if kerr := task.Kill(ctx, syscall.SIGKILL); kerr != nil && !errdefs.IsNotFound(kerr) && !gone(sandbox) {
 				return 125, fmt.Errorf("could not stop the sandbox: %w", kerr)
 			}
 			if err != nil {
@@ -466,7 +490,7 @@ func Run(o *options.Options) (code int, err error) {
 			// Normally the sandbox is dead by now. If the guard itself failed, box does its job.
 			unguarded = time.After(time.Second)
 		case <-unguarded:
-			reason = "stopped: the guard failed"
+			reason, why = "stopped: the guard failed", protocol.EndBox
 			task.Kill(ctx, syscall.SIGKILL)
 		case st := <-done:
 			task.IO().Wait()
@@ -475,6 +499,11 @@ func Run(o *options.Options) (code int, err error) {
 			}
 			if st.Error() != nil {
 				return 125, st.Error()
+			}
+			used := peak() // its count goes away with the sandbox
+			peak = func() int64 { return used }
+			if collect != nil {
+				collect.finish(hist, messages)
 			}
 			// With nothing shared there is nothing to save, so the sandbox need not shut down in order.
 			if len(o.Folders) == 0 {
@@ -499,13 +528,16 @@ func Run(o *options.Options) (code int, err error) {
 				hist.Add(protocol.Event{Type: "kill", Result: protocol.RuleText[protocol.RuleGVisor]})
 			}
 			if g.broken != protocol.RuleNone {
-				ended = "killed by rule " + protocol.RuleText[g.broken]
+				ended, why = "killed by rule "+protocol.RuleText[g.broken], protocol.EndRule
 				fmt.Fprintf(messages, "box: %s\nbox: see what it did with: box trace %s\n", ended, id)
 				return protocol.KilledCode, nil
 			}
 			if saved {
-				ended = "saved after loading"
+				ended, why = "saved after loading", protocol.EndFinished
 				return 0, nil
+			}
+			if reason == "" {
+				why = protocol.EndFinished
 			}
 			ended = fmt.Sprintf("finished, exit code %d", st.ExitCode())
 			if o.Save != "" && !asked && reason == "" && st.ExitCode() == 0 {
@@ -513,6 +545,9 @@ func Run(o *options.Options) (code int, err error) {
 			}
 			if asked {
 				ended = fmt.Sprintf("stopped by signal, exit code %d", st.ExitCode())
+				if reason == "" {
+					why = protocol.EndStopped
+				}
 			}
 			if reason != "" {
 				ended = reason
@@ -523,12 +558,34 @@ func Run(o *options.Options) (code int, err error) {
 				return 124, nil
 			}
 			if st.ExitCode() == 137 && !asked {
-				ended = "killed, most likely for passing its memory limit"
+				ended, why = "killed, most likely for passing its memory limit", protocol.EndMemory
 				fmt.Fprintf(messages, "box: the sandbox was killed, most likely for passing its %d MB memory limit\n", o.Memory>>20)
 			}
 			return int(st.ExitCode()), nil
 		}
 	}
+}
+
+// secondStage waits until gVisor has replaced itself with its second stage, which it does for functions soon after
+// its process appears. For a moment during that, Linux shows no network for the process, and a start that looks for it right
+// then fails. The start would have to wait for the second stage anyway.
+func secondStage(ctx context.Context, pid int) {
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end) && ctx.Err() == nil; time.Sleep(500 * time.Microsecond) {
+		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		if err != nil {
+			return // it is gone, and the start says why
+		}
+		args := strings.Split(string(b), "\x00")
+		if len(b) > 0 && !slices.Contains(args, "--setup-root") {
+			return
+		}
+	}
+}
+
+// gone tells whether the sandbox has ended. It can do so by itself just when box wants to stop it.
+func gone(sandbox int) bool {
+	n, _ := unix.Poll([]unix.PollFd{{Fd: int32(sandbox), Events: unix.POLLIN}}, 1000)
+	return n > 0
 }
 
 // startDeadline gives up on a start that is stuck, and writes down where it was. The program inside has not

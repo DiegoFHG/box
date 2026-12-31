@@ -47,7 +47,7 @@ func logs(args []string) (int, error) {
 	}
 	f, err := os.Open(history.LogPath(id))
 	if errors.Is(err, os.ErrNotExist) {
-		return 1, fmt.Errorf("%s has no saved output; only background runs (-d) save it", want)
+		return 1, fmt.Errorf("%s has no saved output; it is saved for background runs (-d), and with --json when it was cut", want)
 	}
 	if err != nil {
 		return 125, err

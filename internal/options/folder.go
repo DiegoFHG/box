@@ -101,3 +101,24 @@ func parseFolder(s string) (folder, error) {
 	}
 	return f, nil
 }
+
+// parseOut checks the folder for the files that a run hands back. It has to be empty, so that a file from
+// the sandbox never takes the place of one that somebody relies on, such as a Makefile or a git hook.
+func parseOut(s string) (string, error) {
+	path := s
+	if !strings.Contains(path, "/") {
+		path = "./" + path
+	}
+	f, err := parseFolder(path + ":/out:rw")
+	if err != nil {
+		return "", errors.New(strings.Replace(err.Error(), "-v", "--out", 1))
+	}
+	entries, err := os.ReadDir(f.Host)
+	if err != nil {
+		return "", fmt.Errorf("--out %q: %w", s, err)
+	}
+	if len(entries) > 0 {
+		return "", fmt.Errorf("--out %q: this folder is not empty; give an empty one", s)
+	}
+	return f.Host, nil
+}

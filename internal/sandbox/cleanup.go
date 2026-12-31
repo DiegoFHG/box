@@ -88,7 +88,11 @@ func stopTask(ctx context.Context, t containerd.Task) error {
 			}
 		}
 	}
-	if _, err := t.Delete(ctx); err != nil && !errdefs.IsNotFound(err) {
+	var opts []containerd.ProcessDeleteOpts
+	if st, err := t.Status(ctx); err == nil && st.Status == containerd.Created {
+		opts = append(opts, containerd.WithProcessKill) // its program never started
+	}
+	if _, err := t.Delete(ctx, opts...); err != nil && !errdefs.IsNotFound(err) {
 		return err
 	}
 	return nil

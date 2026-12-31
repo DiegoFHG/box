@@ -37,6 +37,8 @@ type Event struct {
 	Result string   `json:"result,omitempty"`
 	Count  uint64   `json:"count,omitempty"`
 	Code   *int     `json:"code,omitempty"`
+	Why    Ending   `json:"why,omitempty"`    // on the last line
+	Memory int64    `json:"memory,omitempty"` // on the last line: the most the sandbox used, in bytes
 	Run    *RunInfo `json:"run,omitempty"`
 
 	First    bool // the program the user asked for
@@ -68,13 +70,49 @@ type WatchConfig struct {
 	Held     bool // the first program is box's own waiting one, and the next is the user's
 }
 
-// Command is what the waiting program inside receives.
+// Command is what box's own program inside receives.
 type Command struct {
 	Args  []string
 	Env   []string
 	Dir   string
 	Stdin bool
+	Work  bool   // start in WorkInside, after copying CodeInside there
+	Mark  string // if set, send the files of OutInside through standard output at the end, after this mark
 }
+
+// Places inside a function.
+const (
+	CodeInside = "/code"
+	WorkInside = "/work"
+	OutInside  = "/work/out"
+)
+
+// Limits on the files handed back.
+const (
+	MaxFiles     = 1000
+	MaxFileBytes = 256 << 20
+)
+
+// FileHeader comes before each file that is handed back, itself after its length in 4 bytes. A header
+// without a name ends the list; Size is then the number of files that were left out.
+type FileHeader struct {
+	Name string
+	Size int64
+	Run  bool // may be run as a program
+}
+
+// Ending says why a run ended, for programs that read it.
+type Ending string
+
+const (
+	EndFinished Ending = "finished"
+	EndTimeout  Ending = "timeout"
+	EndMemory   Ending = "memory"
+	EndRule     Ending = "killed_by_rule"
+	EndStopped  Ending = "stopped" // somebody asked for it
+	EndStart    Ending = "not_started"
+	EndBox      Ending = "box_failed"
+)
 
 // A rule is why a sandbox was killed. It travels as one byte, and then as the guard's exit code.
 type Rule byte

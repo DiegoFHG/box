@@ -35,6 +35,10 @@ of this server, is nobody, writes only to /tmp, and gets 512 MB, 1 CPU and 10 se
 
 Options for run:
   --code FOLDER             copy this folder to /code and start there
+  --json                    print one JSON object when it ends: why it ended, its output (shortened
+                            if long), time, memory, and what was blocked
+  --work                    start in /work, a writable folder with a copy of the code
+  --out FOLDER              as --work, and save what is in /work/out at the end to this empty folder
   --snapshot                load the function once and start each run from there, at the
                             point where it first waits for its input
   -i, -t, -it               keep input open, use a terminal
@@ -79,15 +83,10 @@ func main() {
 		if o, err = options.Parse(os.Args[2:]); err == nil && o.Detached {
 			code, err = sandbox.Detach(o, os.Args[2:])
 		} else if err == nil {
-			used := false
-			if err = sandbox.PackOptions(o); err != nil {
-				break
-			}
-			if sandbox.CanUseReady(o) && os.Geteuid() == 0 {
-				code, used = sandbox.RunReady(o)
-			}
-			if !used {
-				code, err = sandbox.Run(o)
+			if o.JSON {
+				code, err = sandbox.RunJSON(o)
+			} else {
+				code, err = sandbox.RunAny(o)
 			}
 		} else if errors.Is(err, flag.ErrHelp) {
 			fmt.Print(usage)

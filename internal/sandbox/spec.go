@@ -21,6 +21,7 @@ import (
 	"github.com/DiegoFHG/box/internal/erofs"
 	"github.com/DiegoFHG/box/internal/network"
 	"github.com/DiegoFHG/box/internal/options"
+	"github.com/DiegoFHG/box/internal/protocol"
 )
 
 func writeFiles(dir, id string, o *options.Options, n *network.Network) error {
@@ -85,7 +86,7 @@ func spec(id, dir string, o *options.Options, image containerd.Image, waiter, li
 		config = oci.Compose(imageConfig(image, o), neverRoot(o.User), oci.WithoutRunMount) // images keep prepared folders in /run
 	}
 	opts := []oci.SpecOpts{clearEnv, config, defaultPath, oci.WithHostname(id)}
-	if o.Workdir != "" {
+	if o.Workdir != "" && !o.Work {
 		opts = append(opts, oci.WithProcessCwd(o.Workdir))
 	}
 	if o.TTY {
@@ -119,6 +120,9 @@ func spec(id, dir string, o *options.Options, image containerd.Image, waiter, li
 	}
 	if o.Strict {
 		mounts = append(mounts, specs.Mount{Destination: "/tmp", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777", "size=256m"}})
+		if o.Work {
+			mounts = append(mounts, specs.Mount{Destination: protocol.WorkInside, Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777", "size=256m"}})
+		}
 		opts = append(opts, oci.WithCapabilities(nil),
 			func(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
 				s.Process.User = specs.User{UID: 65534, GID: 65534}

@@ -26,7 +26,7 @@ import (
 var runName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
 
 // CodeInside is where a function finds its code.
-const CodeInside = "/code"
+const CodeInside = protocol.CodeInside
 
 // RuleNames are the rules that --allow can turn off.
 var RuleNames = map[string][]protocol.Rule{"ptrace": {protocol.RulePtrace}, "lost-events": {protocol.RuleLost, protocol.RuleFull}, "launch-rate": {protocol.RuleRate}}
@@ -39,6 +39,10 @@ type Options struct {
 	Code       string // the folder given with --code, and its image
 	CodeFile   string
 	Snapshot   bool   // start from a copy saved after loading
+	JSON       bool   // describe the run as one JSON object
+	Work       bool   // start in a writable folder
+	Mark       string // what comes before those files in the sandbox's output
+	Out        string // the folder for the files that the run hands back
 	Restore    string // that copy
 	Save       string // where to save it, in the run that makes it
 	Stdin, TTY bool
@@ -64,7 +68,9 @@ type Options struct {
 	Name     string
 	Join     []string // networks shared with other sandboxes
 	Detached bool
-	Held     bool // a ready sandbox, waiting for its command
+	ID       string      // the run's number, once it has one
+	Capture  [2]*os.File // where output and errors go, if not to box's own
+	Held     bool        // a ready sandbox, waiting for its command
 	Folders  []folder
 	Ports    []Port
 	Kill     map[protocol.Rule]bool
@@ -127,6 +133,9 @@ func Parse(args []string) (*Options, error) {
 	fs.BoolVar(&o.Container, "container", false, "")
 	fs.BoolVar(&o.Snapshot, "snapshot", false, "")
 	fs.StringVar(&o.Code, "code", "", "")
+	fs.BoolVar(&o.JSON, "json", false, "")
+	fs.BoolVar(&o.Work, "work", false, "")
+	fs.StringVar(&o.Out, "out", "", "")
 	fs.BoolVar(&o.Strict, "strict", false, "")
 	fs.StringVar(&o.Net, "net", "", "")
 	fs.StringVar(&o.Net, "network", "", "")
@@ -264,6 +273,9 @@ func Parse(args []string) (*Options, error) {
 		}
 		o.Kill[protocol.RuleFull] = o.Strict && o.Kill[protocol.RuleLost]
 	}
+	if o.JSON && pol.Kill == nil {
+		o.Kill[protocol.RuleRate] = false // whoever reads the result is told, and can judge
+	}
 	for _, k := range rules {
 		if RuleNames[k] == nil {
 			return nil, fmt.Errorf("--allow %q: use ptrace, lost-events or launch-rate", k)
@@ -288,6 +300,21 @@ func Parse(args []string) (*Options, error) {
 	}
 	if o.Snapshot && o.TTY {
 		return nil, errors.New("--snapshot cannot be combined with -t")
+	}
+	if o.JSON && (o.Detached || o.TTY) {
+		return nil, errors.New("--json describes a finished run, so it cannot be combined with -d or -t")
+	}
+	if o.Out != "" {
+		if o.Out, err = parseOut(o.Out); err != nil {
+			return nil, err
+		}
+		o.Work = true
+	}
+	if o.Work && (o.Container || o.Snapshot) {
+		return nil, errors.New("--work and --out are for functions without --snapshot")
+	}
+	if o.Out != "" && (o.Detached || o.TTY) {
+		return nil, errors.New("--out cannot be combined with -d or -t")
 	}
 	for _, v := range folders {
 		f, err := parseFolder(v)
@@ -329,7 +356,7 @@ func Parse(args []string) (*Options, error) {
 		if !path.IsAbs(p) || path.Clean(p) != p {
 			return nil, fmt.Errorf("--only-program %q: use its full path in the image, for example /usr/bin/python3.13", p)
 		}
-		if !o.Container && within(p, CodeInside) {
+		if !o.Container && (within(p, CodeInside) || o.Work && within(p, protocol.WorkInside)) {
 			return nil, fmt.Errorf("--only-program %q: only programs of the image can be listed", p)
 		}
 		o.Programs = append(o.Programs, p)
@@ -439,6 +466,12 @@ type discard struct{}
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
 var ErrRoot = errors.New("--user: nothing runs as root in box; choose another user")
+
+// Stdout is where the program's output goes.
+func (o *Options) Stdout() *os.File { return cmp.Or(o.Capture[0], os.Stdout) }
+
+// Stderr is where the program's errors go.
+func (o *Options) Stderr() *os.File { return cmp.Or(o.Capture[1], os.Stderr) }
 
 // HelperErrors is where the watcher and guard complain. In the background there is nobody to read it.
 func HelperErrors(o *Options) io.Writer {

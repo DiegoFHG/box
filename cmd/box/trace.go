@@ -212,6 +212,8 @@ func describe(id string, e protocol.Event, at time.Duration) string {
 		return line("LOST", fmt.Sprintf("%d events from %s were not recorded", e.Count, e.Name))
 	case "full":
 		return line("FULL", fmt.Sprintf("history is full; later %s were not kept", history.Printable(e.Name, false)))
+	case "file":
+		return line("file", fmt.Sprintf("handed back %s, %d bytes", history.Printable(e.Name, true), e.Count))
 	case "loaded":
 		return line("loaded", history.Printable(e.Result, false))
 	case "end":

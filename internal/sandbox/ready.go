@@ -49,6 +49,8 @@ type order struct {
 	Workdir    string
 	Stdin      bool
 	Time       time.Duration
+	JSON       bool
+	Out        string
 }
 
 // CanUseReady tells whether a run needs nothing that must be known before the sandbox starts.
@@ -87,7 +89,7 @@ func readyKey(o *options.Options) (string, error) {
 		command = []any{o.Args, o.Entrypoint, o.Env, o.Workdir}
 	}
 	b, err := json.Marshal([]any{command, o.Image, o.Container, o.CodeFile, o.Strict, o.User, o.Net, allow, block, o.DNS, o.Memory, o.Disk, o.CPUs, o.PIDs,
-		o.Kill, o.Programs, o.TraceFiles, o.ImageMemory, socket(), gvisorDir(), exe, runsc})
+		o.Kill, o.Programs, o.TraceFiles, o.ImageMemory, o.Work, socket(), gvisorDir(), exe, runsc})
 	if err != nil {
 		return "", err
 	}
@@ -138,11 +140,11 @@ func follow(c *net.UnixConn, o *options.Options) (code int, ok bool, err error) 
 	c.SetReadDeadline(time.Time{})
 	sig := make(chan os.Signal, 8)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	b, err := json.Marshal(order{o.Args, o.Entrypoint, o.Env, o.Workdir, o.Stdin, o.Time})
+	b, err := json.Marshal(order{o.Args, o.Entrypoint, o.Env, o.Workdir, o.Stdin, o.Time, o.JSON, o.Out})
 	if err != nil {
 		return 0, true, err
 	}
-	if _, _, err := c.WriteMsgUnix(binary.BigEndian.AppendUint32(nil, uint32(len(b))), unix.UnixRights(0, 1, 2), nil); err != nil {
+	if _, _, err := c.WriteMsgUnix(binary.BigEndian.AppendUint32(nil, uint32(len(b))), unix.UnixRights(0, int(o.Stdout().Fd()), int(o.Stderr().Fd())), nil); err != nil {
 		return 0, true, err
 	}
 	if _, err := c.Write(b); err != nil {
@@ -153,10 +155,11 @@ func follow(c *net.UnixConn, o *options.Options) (code int, ok bool, err error) 
 			c.Write([]byte{byte(s.(syscall.Signal))})
 		}
 	}()
-	var answer [1]byte
+	var answer [1 + 12]byte
 	if _, err := io.ReadFull(c, answer[:]); err != nil {
 		return 0, true, errors.New("the sandbox's own box process stopped")
 	}
+	o.ID = string(answer[1:])
 	return int(answer[0]), true, nil
 }
 
@@ -247,7 +250,7 @@ func Ready(args []string) (int, error) {
 		return 2, err
 	}
 	own := len(o.Args) > 0 || o.Entrypoint != "" || len(o.Env) > 0 || o.Workdir != ""
-	if !CanUseReady(o) || o.Stdin || own && !o.Snapshot {
+	if !CanUseReady(o) || o.Stdin || o.Out != "" || own && !o.Snapshot {
 		return 2, errors.New("box ready takes an image and the options for limits, network and rules; give everything else to box run (with --snapshot, give the command and its variables here too)")
 	}
 	errs := make([]error, n)
