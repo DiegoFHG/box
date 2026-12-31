@@ -25,6 +25,10 @@ const usage = `box runs container images in a gVisor sandbox. Nothing is reachab
   box ready [-n N] [options] IMAGE
                   keep N sandboxes started, so that box run with the same options
                   begins at once. Without IMAGE, list them. --stop ends them all
+  box packages    list the sets of packages that --packages can use
+  box packages add --name NAME [options] IMAGE PACKAGE...
+                  install a set in a sandbox, for example: python:3.13-slim pandas. The same
+                  name again replaces it. box packages remove NAME
   box session ...       a sandbox that stays, for one command after another; see below
   box trace [RUN] what a run did: programs, network, lookups. Follows it while it
                   runs. Without RUN, the latest one. -l lists runs, --json for scripts
@@ -49,6 +53,7 @@ Options for run:
   --code FOLDER             copy this folder to /code and start there
   --json                    print one JSON object when it ends: why it ended, its output (shortened
                             if long), time, memory, and what was blocked
+  --packages NAME           use a set of packages that was installed before
   --work                    start in /work, a writable folder with a copy of the code
   --out FOLDER              as --work, and save what is in /work/out at the end to this empty folder
   --snapshot                load the function once and start each run from there, at the
@@ -112,6 +117,8 @@ func main() {
 		if o, err = options.Parse(os.Args[2:]); err == nil {
 			code, err = sandbox.Run(o)
 		}
+	case "packages":
+		code, err = sandbox.Packages(os.Args[2:])
 	case "session":
 		if len(os.Args) > 2 && os.Args[2] == "stop" {
 			code, err = stop(os.Args[3:])

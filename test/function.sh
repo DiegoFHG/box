@@ -11,7 +11,7 @@ trap 'kill $F $H 2>/dev/null; box ready --stop >/dev/null; rm -rf $W' EXIT; HOST
 box run $IMG true || exit 1; box run $PY true || exit 1
 
 echo "-- the image"
-sums='find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp -o -path /etc/hosts -o -path /etc/hostname -o -path /etc/resolv.conf -o -path "/.box*" -o -path /code -o -path /work \) -prune -o \( -type f -readable -exec md5sum {} + \) -o \( ! -type f -printf "%p %y %l %m %U %G\n" \) | grep -v "^/ d\|^/etc d" | sort | md5sum'
+sums='find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp -o -path /etc/hosts -o -path /etc/hostname -o -path /etc/resolv.conf -o -path "/.box*" -o -path /code -o -path /work -o -path /packages -o -path /node_modules \) -prune -o \( -type f -readable -exec md5sum {} + \) -o \( ! -type f -printf "%p %y %l %m %U %G\n" \) | grep -v "^/ d\|^/etc d" | sort | md5sum'
 a=$(box run --time 60s $PY sh -c "$sums"); is "same files, links, owners and permissions as in a container" "$a" "$(box run --container --strict --time 60s $PY sh -c "$sums")"
 for i in $S/packed/* $S/parts-*; do fsck.erofs $i >$W/o 2>&1 || no "fsck $i" "$(tail -1 $W/o)"; done; ok "a separate checker accepts the packed images"
 truncate -s -4096 $S/packed/*; want "a damaged one is made again" "$(box run $IMG echo fine 2>&1; box run $PY echo fine 2>&1)" preparing

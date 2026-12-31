@@ -32,24 +32,29 @@ const CodeInside = protocol.CodeInside
 var RuleNames = map[string][]protocol.Rule{"ptrace": {protocol.RulePtrace}, "lost-events": {protocol.RuleLost, protocol.RuleFull}, "launch-rate": {protocol.RuleRate}}
 
 type Options struct {
-	Image      string
-	Args       []string
-	Container  bool // an ordinary container instead of a function
-	Strict     bool
-	Code       string // the folder given with --code, and its image
-	CodeFile   string
-	Snapshot   bool   // start from a copy saved after loading
-	JSON       bool   // describe the run as one JSON object
-	Work       bool   // start in a writable folder
-	Mark       string // what comes before those files in the sandbox's output
-	Out        string // the folder for the files that the run hands back
-	Restore    string // that copy
-	Save       string // where to save it, in the run that makes it
-	Stdin, TTY bool
-	Env        []string
-	Workdir    string
-	Entrypoint string
-	User       string // for containers; never root
+	Image        string
+	Args         []string
+	Container    bool // an ordinary container instead of a function
+	Strict       bool
+	Code         string // the folder given with --code, and its image
+	CodeFile     string
+	Snapshot     bool   // start from a copy saved after loading
+	JSON         bool   // describe the run as one JSON object
+	Work         bool   // start in a writable folder
+	Mark         string // what comes before those files in the sandbox's output
+	Out          string // the folder for the files that the run hands back
+	Packages     string // a set of packages installed before
+	PackagesFile string // its image
+	PackagesFor  string // the image that it was installed with
+	Install      bool   // this run installs one
+	Digest       string // of the image, once the run has it
+	Restore      string // that copy
+	Save         string // where to save it, in the run that makes it
+	Stdin, TTY   bool
+	Env          []string
+	Workdir      string
+	Entrypoint   string
+	User         string // for containers; never root
 
 	Net      string // off, internet or list
 	Allow    []destination
@@ -155,6 +160,7 @@ func parse(args []string, session bool) (*Options, error) {
 	fs.BoolVar(&o.JSON, "json", false, "")
 	fs.BoolVar(&o.Work, "work", false, "")
 	fs.StringVar(&o.Out, "out", "", "")
+	fs.StringVar(&o.Packages, "packages", "", "")
 	fs.BoolVar(&o.Strict, "strict", false, "")
 	fs.StringVar(&o.Net, "net", "", "")
 	fs.StringVar(&o.Net, "network", "", "")
@@ -244,6 +250,8 @@ func parse(args []string, session bool) (*Options, error) {
 		o.Strict = true // functions are always at least this strict
 	} else if o.Snapshot {
 		return nil, errors.New("--snapshot is for functions, so it cannot be combined with --container")
+	} else if o.Packages != "" {
+		return nil, errors.New("--packages is for functions and sessions, so it cannot be combined with --container")
 	} else if o.Code != "" {
 		return nil, errors.New("--code is for functions; with --container use -v FOLDER:PATH")
 	}
@@ -438,6 +446,15 @@ func parse(args []string, session bool) (*Options, error) {
 		o.DNS = netip.AddrPortFrom(a, 53)
 	}
 	return o, nil
+}
+
+// AllowAlso adds a destination to those that can be reached.
+func (o *Options) AllowAlso(s string) error {
+	d, err := parseDestination(s)
+	if err == nil && !slices.Contains(o.Allow, d) {
+		o.Allow = append(o.Allow, d)
+	}
+	return err
 }
 
 func parseDestination(s string) (destination, error) {

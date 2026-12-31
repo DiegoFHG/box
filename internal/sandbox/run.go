@@ -70,6 +70,11 @@ func Run(o *options.Options) (code int, err error) {
 		return 125, err
 	}
 
+	if err := checkPackages(o, image); err != nil {
+		return 125, err
+	}
+	o.Digest = image.Target().Digest.String()
+
 	if o.Snapshot && o.Save == "" {
 		if o.Container {
 			return 125, errors.New("only functions can start from a snapshot")
@@ -192,13 +197,13 @@ func Run(o *options.Options) (code int, err error) {
 		if collect, err = newCollector(o.Out, o.Stdout()); err != nil {
 			return 125, err
 		}
-		o.Mark = collect.mark
+		o.Mark, collect.large = collect.mark, o.Install
 	}
 	files := []containerd.NewContainerOpts{containerd.WithImage(image)}
 	if o.Container {
 		files = append(files, containerd.WithNewSnapshot(id, image))
 	} else {
-		packed = &packs{files: filepath.Join(dir, "files"), code: o.CodeFile}
+		packed = &packs{files: filepath.Join(dir, "files"), code: o.CodeFile, packages: o.PackagesFile}
 		if packed.image, err = packImage(ctx, client, image, id); err != nil {
 			return 125, fmt.Errorf("prepare the image: %w", err)
 		}
@@ -542,6 +547,9 @@ func Run(o *options.Options) (code int, err error) {
 			peak = func() int64 { return used }
 			if collect != nil {
 				collect.finish(hist, messages)
+				if o.Install && st.ExitCode() == 0 && (collect.err != nil || collect.left > 0) {
+					return 125, errors.New("not all of what was installed could be taken over")
+				}
 			}
 			// With nothing shared there is nothing to save, so the sandbox need not shut down in order.
 			if len(o.Folders) == 0 {
@@ -705,6 +713,7 @@ func begin(id string, o *options.Options, hist *history.Record) error {
 	if o.Code != "" {
 		info.Code = o.Code
 	}
+	info.Packages = o.Packages
 	for _, p := range o.Ports {
 		info.Ports = append(info.Ports, p.String())
 	}

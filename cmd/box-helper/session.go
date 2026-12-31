@@ -134,7 +134,7 @@ func (a *agent) run(t protocol.Task, failed error) {
 	a.job.Unlock()
 	if t.Out {
 		os.MkdirAll(protocol.OutInside, 0o755)
-		files.Send(a, protocol.OutInside, false, func(name string, st fs.FileInfo) bool { return before[name] != stampOf(st) })
+		files.Send(a, protocol.OutInside, protocol.OutFiles, func(name string, st fs.FileInfo) bool { return before[name] != stampOf(st) })
 	}
 	b, _ := json.Marshal(done)
 	a.send(protocol.FrameDone, b)
@@ -524,7 +524,7 @@ func receive(dir string) *receiver {
 	r, w := io.Pipe()
 	rec := &receiver{w, make(chan error, 1)}
 	go func() {
-		_, err := files.Receive(r, func(h protocol.FileHeader, from io.Reader) error {
+		_, err := files.Receive(r, protocol.CodeFiles, func(h protocol.FileHeader, from io.Reader) error {
 			path := filepath.Join(dir, h.Name)
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				return err

@@ -70,6 +70,21 @@ A session is a sandbox that stays, for commands that build on each other. It kee
 - **What a copy repeats.** Copies continue with the same random numbers where a program made its own, as with `--snapshot`. OpenSSL is taken care of.
 - **What ends it.** A broken rule ends the whole session. Code can also end its own session on purpose, but not another one. `box trace` shows every command and program of a session.
 
+## Packages
+
+Nothing is installed by default. If the code needs packages, install a set once, and then use it with the network still off:
+
+    box packages add --name data python:3.13-slim pandas matplotlib
+    box run --packages data --code ./my-code python:3.13-slim python3 report.py
+    box session start --packages data python:3.13-slim
+
+- **How it installs.** `pip` or `npm` runs in a sandbox of its own, because packages can run code while they are installed. That sandbox is like any other: nobody, and no file of this server. It reaches only pypi.org and files.pythonhosted.org, or registry.npmjs.org. The result is packed into one read-only image.
+- **What this does not do.** The packages are still somebody else's code, and run next to yours. Give versions, such as `pandas==2.3.3`, if you want to know what you get.
+- **Which installer.** For `python` and `node` images box knows it. Otherwise write `pip:pandas` or `npm:lodash`. A set can hold both, if the image has both.
+- **Options.** Installing gets 2 GB, 2 CPUs and 15 minutes. `--memory`, `--cpus`, `--time`, `-e`, `--allow-net` and the other limits and network options work here too, for example for an index of your own: `--allow-net pypi.example.com:443 -e PIP_INDEX_URL=https://pypi.example.com/simple`.
+- **Changes.** The same name again replaces a set, once the new one is complete. Runs and sessions that have started keep the old one. A set belongs to one version of one image, so install it again after the image was updated.
+- **Where they are.** `/packages/python` and `/packages/node`. Python, Node.js and the shell find them there by themselves. `box packages` lists the sets, `box packages remove NAME` removes one.
+
 ## For AI apps
 
 `box-mcp` lets AI apps such as Claude Code run code in box by themselves. It speaks the Model Context Protocol (MCP), which many AI apps support, in its newest version and the older ones. The app starts it on this same machine and talks to it directly, so there is no port and no service.
@@ -90,18 +105,22 @@ With `start_session` the AI opens a [session](#sessions), and gives it to `run_c
 Without a settings file there are Python, JavaScript and shell, with the network off, 512 MB, 1 CPU and 30 seconds. To change that, write `/etc/box/mcp.yaml`:
 
 ```yaml
+packages:             # none unless listed here; then run: sudo box-mcp check
+  python: [pandas, matplotlib]
 languages:            # replaces the three above
   python:
-    image: my-python-with-pandas:1
+    image: python:3.13-slim
     file: main.py     # the name that the code gets
     run: [python3]    # the command before that name
-    note: has pandas and matplotlib      # tells the AI what it can use
+    note: use it for all calculations    # anything the AI should know
 limits: {memory: 1g, cpus: 2, pids: 100, time: 60s}
 network: {mode: list, allow: ["api.github.com:443"]}    # or mode: internet, or off
 runs: 4               # at the same time
 sessions: 4           # open at the same time, each with its own memory limit; 0 for none
 idle: 15m             # after which an unused session ends
 ```
+
+Every part is optional. `sudo box-mcp check` installs the [packages](#packages) and tells you if something is wrong. Languages with the same image share their packages. Instead of a list you can name a set of your own, such as `python: data`. The AI is told what is installed, and cannot install anything itself.
 
 `/etc/box/policy.yaml` holds here too. To keep the files that runs hand back, start it with `--save FOLDER` and put that in the sudo rule as well. They are written with your rights and not root's, in a new folder for each run.
 
@@ -300,6 +319,8 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
 | `internal/history` | the record of what each run did |
 | `internal/state` | which process owns which run |
 | `internal/erofs` | writing the read-only files that functions run from |
+| `internal/packages` | the package sets on this server |
+| `internal/files` | passing files in and out of sandboxes |
 | `internal/protocol` | what box and its helper tell each other |
 | `internal/parts` | the helper and the two libraries inside box, with the libraries' C code in `src` |
 | `test` | the tests, with their small programs in `tools` |
@@ -309,6 +330,7 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
     ./test/function.sh                                            # functions, about 40 s, also needs fakedns, gcc and erofs-utils
     ./test/json.sh                                                # results, writable folder, files handed back, 600 starts, about 60 s, also needs fakedns
     ./test/mcp.py                                                 # the server for AI apps, about 60 s, also needs fakedns, Python and sudo
+    ./test/packages.py                                            # package sets, about 45 s, also needs fakedns, Python and ip; --real installs from the real indexes
     ./test/session.py                                             # sessions and their copies, about 100 s, also needs Python; its parts can run side by side
     ./test/snapshot.sh                                            # saved functions, about 60 s, also needs fakedns
     ./test/trace.sh                                               # histories, about 40 s

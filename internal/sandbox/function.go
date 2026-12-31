@@ -29,6 +29,7 @@ import (
 
 	"github.com/DiegoFHG/box/internal/erofs"
 	"github.com/DiegoFHG/box/internal/options"
+	"github.com/DiegoFHG/box/internal/packages"
 	"github.com/DiegoFHG/box/internal/parts"
 	"github.com/DiegoFHG/box/internal/protocol"
 	"github.com/DiegoFHG/box/internal/state"
@@ -41,14 +42,14 @@ import (
 const (
 	packedDirPath = "/var/lib/box/packed"
 	codeDirPath   = "/var/lib/box/code"
-	packVersion   = "2" // change it when images are packed differently
+	packVersion   = "3" // change it when images are packed differently
 
 	partsInside = "/.box"
 	filesInside = "/.box/run"
 	keepCode    = 24 * time.Hour
 )
 
-type packs struct{ image, parts, files, code string }
+type packs struct{ image, parts, files, code, packages string }
 
 // packImage returns the container image as one read-only file. The first use of an image makes it.
 func packImage(ctx context.Context, client *containerd.Client, image containerd.Image, id string) (string, error) {
@@ -106,7 +107,7 @@ func packImage(ctx context.Context, client *containerd.Client, image containerd.
 
 // prepareImage adds the places that box fills when a sandbox starts.
 func prepareImage(tree *erofs.Tree, workdir string) {
-	for _, d := range []string{"/proc", "/sys", "/dev", "/run", "/tmp", options.CodeInside, protocol.WorkInside, partsInside} {
+	for _, d := range []string{"/proc", "/sys", "/dev", "/run", "/tmp", options.CodeInside, protocol.WorkInside, partsInside, packages.Inside} {
 		tree.Folder(d)
 	}
 	if workdir != "" {
@@ -129,6 +130,9 @@ func prepareImage(tree *erofs.Tree, workdir string) {
 		for _, f := range []string{"resolv.conf", "hosts", "hostname"} {
 			etc.Children[f] = erofs.Link(filesInside + "/" + f)
 		}
+	}
+	if tree.Children["node_modules"] == nil { // Node.js looks here last
+		tree.Children["node_modules"] = erofs.Link(packages.Inside + "/node/node_modules")
 	}
 	tree.Children[filepath.Base(waiterPath)] = erofs.Link(partsInside + "/start")
 	tree.Children[filepath.Base(memoryInside)] = erofs.Link(partsInside + "/memory.so")
@@ -187,6 +191,11 @@ func keepSum() string {
 }
 
 func PackOptions(o *options.Options) (err error) {
+	if os.Geteuid() == 0 {
+		if err := usePackages(o); err != nil {
+			return err
+		}
+	}
 	if o.Code == "" || o.CodeFile != "" || os.Geteuid() != 0 {
 		return nil
 	}
@@ -198,15 +207,6 @@ func PackOptions(o *options.Options) (err error) {
 
 // packCode copies the folder given with --code into an image. The same contents always give the same file.
 func packCode(folder string) (string, error) {
-	root, err := os.OpenRoot(folder)
-	if err != nil {
-		return "", err
-	}
-	defer root.Close()
-	tree, err := erofs.Read(root, true)
-	if err != nil {
-		return "", err
-	}
 	if err := os.MkdirAll(codeDirPath, 0o700); err != nil {
 		return "", err
 	}
@@ -216,24 +216,19 @@ func packCode(folder string) (string, error) {
 			os.Remove(filepath.Join(codeDirPath, e.Name()))
 		}
 	}
-	f, err := os.CreateTemp(codeDirPath, "new-")
+	made, sum, err := packFolder(folder, codeDirPath)
 	if err != nil {
 		return "", err
 	}
-	defer os.Remove(f.Name())
-	sum := sha256.New()
-	err = erofs.Write(io.MultiWriter(f, sum), tree)
-	if err = errors.Join(err, f.Chmod(0o400), f.Close()); err != nil {
-		return "", err
-	}
-	path := filepath.Join(codeDirPath, hex.EncodeToString(sum.Sum(nil)))
+	defer os.Remove(made)
+	path := filepath.Join(codeDirPath, sum)
 	if erofs.Complete(path) {
 		now := time.Now()
 		if os.Chtimes(path, now, now) == nil { // still in use
 			return path, nil
 		}
 	}
-	return path, os.Rename(f.Name(), path)
+	return path, os.Rename(made, path)
 }
 
 // writeFile makes a file that is either complete or not there.
@@ -288,7 +283,7 @@ func functionConfig(image containerd.Image, o *options.Options) oci.SpecOpts {
 			s.Process.Cwd = options.CodeInside
 		}
 		if o.Work && !o.Held && !o.Session {
-			b, err := json.Marshal(protocol.Command{Args: args, Dir: o.Workdir, Stdin: true, Work: true, Mark: o.Mark})
+			b, err := json.Marshal(protocol.Command{Args: args, Dir: o.Workdir, Stdin: true, Work: true, Large: o.Install, Mark: o.Mark})
 			if err != nil {
 				return err
 			}
@@ -331,6 +326,33 @@ func withPacks(p *packs, o *options.Options) oci.SpecOpts {
 		if p.code != "" {
 			add(options.CodeInside, p.code)
 		}
+		if p.packages != "" {
+			add(packages.Inside, p.packages)
+		}
 		return nil
 	}
+}
+
+// packFolder writes a folder as an image, to a new file in another one. It returns that file and the sum of its contents.
+func packFolder(folder, into string) (file, sum string, err error) {
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return "", "", err
+	}
+	defer root.Close()
+	tree, err := erofs.Read(root, true)
+	if err != nil {
+		return "", "", err
+	}
+	f, err := os.CreateTemp(into, "new-")
+	if err != nil {
+		return "", "", err
+	}
+	h := sha256.New()
+	err = erofs.Write(io.MultiWriter(f, h), tree)
+	if err = errors.Join(err, f.Chmod(0o400), f.Close()); err != nil {
+		os.Remove(f.Name())
+		return "", "", err
+	}
+	return f.Name(), hex.EncodeToString(h.Sum(nil)), nil
 }

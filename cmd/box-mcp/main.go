@@ -26,7 +26,7 @@ import (
 const usage = `box-mcp lets AI apps run code in box. The app starts it and talks to it over standard input and output.
 
   box-mcp [--save FOLDER]   serve; --save keeps the files that runs hand back, in a new folder for each run
-  box-mcp check             show what an AI may do here, and prepare the images
+  box-mcp check             show what an AI may do here, prepare the images and install the packages
 
 What the AI may use is set in ` + configPath + `, which only root may be able to change. Without that file:
 Python, JavaScript and shell, with the network off, 512 MB, 1 CPU and 30 seconds.
@@ -113,9 +113,24 @@ func (s *server) check() error {
 			continue
 		}
 		done = append(done, image)
-		cmd := exec.Command(s.box, append([]string{"run", "--container=false"}, s.config.options("--time", "60s", image, "true")...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("%s does not run: %w\n%s", image, err, strings.TrimSpace(string(out)))
+		try := func() error {
+			if err := s.config.installed(image); err != nil {
+				return err
+			}
+			cmd := exec.Command(s.box, append([]string{"run", "--container=false"}, s.config.options(image, "--time", "60s", image, "true")...)...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("%s does not run: %w\n%s", image, err, strings.TrimSpace(string(out)))
+			}
+			return nil
+		}
+		err := try()
+		if set := s.config.sets[image]; err != nil && set != nil && set.Packages != nil { // also when the image is newer than its packages
+			if err = s.install(image); err == nil {
+				err = try()
+			}
+		}
+		if err != nil {
+			return err
 		}
 		fmt.Println("ok      ", image)
 	}

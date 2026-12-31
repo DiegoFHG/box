@@ -73,8 +73,9 @@ func (s *server) describe() string {
 	for _, n := range c.names() {
 		l := c.Languages[n]
 		fmt.Fprintf(&b, "- %s: %s", n, l.Image)
-		if l.Note != "" {
-			fmt.Fprintf(&b, " (%s)", l.Note)
+		notes := slices.DeleteFunc([]string{l.Note, c.packagesText(l.Image)}, func(s string) bool { return s == "" })
+		if len(notes) > 0 {
+			fmt.Fprintf(&b, " (%s)", strings.Join(notes, "; "))
 		}
 		b.WriteByte('\n')
 	}
@@ -169,6 +170,11 @@ func (s *server) runCode(ctx context.Context, in call) ([]mcp.Content, error) {
 			return nil, fmt.Errorf("this session is for %s; start another one for %s", strings.Join(s.languagesOf(image), " and "), in.Language)
 		}
 	}
+	if in.Session == "" {
+		if err := s.config.installed(l.Image); err != nil {
+			return nil, err
+		}
+	}
 	limit := s.config.time
 	if in.Seconds < 0 {
 		return nil, errors.New("seconds has to be 1 or more")
@@ -211,7 +217,7 @@ func (s *server) runCode(ctx context.Context, in call) ([]mcp.Content, error) {
 		}
 		args = append(args, l.Run...)
 	} else {
-		args = append(append([]string{"run", "--container=false"}, common...), s.config.options("--time", limit.String(), "--entrypoint", l.Run[0], l.Image)...)
+		args = append(append([]string{"run", "--container=false"}, common...), s.config.options(l.Image, "--time", limit.String(), "--entrypoint", l.Run[0], l.Image)...)
 		args = append(args, l.Run[1:]...)
 	}
 	res, err := s.start(ctx, append(args, l.File), in.Input)

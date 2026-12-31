@@ -82,7 +82,10 @@ func (s *server) startSession(ctx context.Context, in wanted) ([]mcp.Content, er
 	case image == "":
 		return nil, fmt.Errorf("language %q is not available; use one of: %s", in.Language, strings.Join(s.config.names(), ", "))
 	default:
-		args = append([]string{"session", "start"}, s.config.options("--idle", s.config.Idle, image)...)
+		if err := s.config.installed(image); err != nil {
+			return nil, err
+		}
+		args = append([]string{"session", "start"}, s.config.options(image, "--idle", s.config.Idle, image)...)
 	}
 	// The place is taken before the sandbox starts, so that calls at the same time cannot pass the limit.
 	place := fmt.Sprintf("starting %p", &args)

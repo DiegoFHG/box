@@ -92,6 +92,9 @@ func spec(id, dir string, o *options.Options, image containerd.Image, waiter, li
 	if o.TTY {
 		opts = append(opts, oci.WithTTY, oci.WithEnv([]string{"TERM=xterm-256color"}))
 	}
+	if o.PackagesFile != "" {
+		opts = append(opts, withPackages)
+	}
 	if o.Strict {
 		opts = append(opts, oci.WithEnv([]string{"HOME=/tmp"}))
 	}
@@ -119,9 +122,13 @@ func spec(id, dir string, o *options.Options, image containerd.Image, waiter, li
 		mounts = append(mounts, specs.Mount{Destination: f.Inside, Type: "bind", Source: f.Host, Options: []string{"rbind", "rprivate", mode}})
 	}
 	if o.Strict {
-		mounts = append(mounts, specs.Mount{Destination: "/tmp", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777", "size=256m"}})
+		scratch := "size=256m"
+		if o.Install {
+			scratch = fmt.Sprintf("size=%d", o.Memory)
+		}
+		mounts = append(mounts, specs.Mount{Destination: "/tmp", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777", scratch}})
 		if o.Work {
-			mounts = append(mounts, specs.Mount{Destination: protocol.WorkInside, Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777", "size=256m"}})
+			mounts = append(mounts, specs.Mount{Destination: protocol.WorkInside, Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777", scratch}})
 		}
 		opts = append(opts, oci.WithCapabilities(nil),
 			func(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {

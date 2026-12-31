@@ -175,6 +175,9 @@ func describe(id string, e protocol.Event, at time.Duration) string {
 		if len(e.Run.Ports) > 0 {
 			extra += "  ports: " + strings.Join(e.Run.Ports, ", ")
 		}
+		if e.Run.Packages != "" {
+			extra += "  packages: " + history.Printable(e.Run.Packages, false)
+		}
 		if len(e.Run.Folders) > 0 {
 			extra += "  folders: " + history.Printable(strings.Join(e.Run.Folders, ", "), false)
 		}

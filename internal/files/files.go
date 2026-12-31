@@ -24,9 +24,9 @@ type zeros struct{}
 
 func (zeros) Read(b []byte) (int, error) { clear(b); return len(b), nil }
 
-// Send writes the ordinary files below dir, and links too if asked. want can leave files out. It returns how many others
+// Send writes the ordinary files below dir, and links too if the limits allow them. want can leave files out. It returns how many others
 // had to be left out, because of what they are or because of the limits.
-func Send(w io.Writer, dir string, links bool, want func(name string, st fs.FileInfo) bool) (skipped int64, err error) {
+func Send(w io.Writer, dir string, limits protocol.FileLimits, want func(name string, st fs.FileInfo) bool) (skipped int64, err error) {
 	header := func(h protocol.FileHeader) error {
 		b, err := json.Marshal(h)
 		if err != nil {
@@ -40,7 +40,7 @@ func Send(w io.Writer, dir string, links bool, want func(name string, st fs.File
 		return 0, errors.Join(err, header(protocol.FileHeader{})) // an empty list
 	}
 	defer root.Close()
-	files, left := 0, int64(protocol.MaxFileBytes)
+	files, left := 0, limits.Bytes
 	err = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			skipped++
@@ -53,11 +53,11 @@ func Send(w io.Writer, dir string, links bool, want func(name string, st fs.File
 		if err == nil && want != nil && !want(name, st) {
 			return nil
 		}
-		if err != nil || files >= protocol.MaxFiles {
+		if err != nil || files >= limits.Files {
 			skipped++
 			return nil
 		}
-		if links && st.Mode().Type() == fs.ModeSymlink {
+		if limits.Links && st.Mode().Type() == fs.ModeSymlink {
 			if to, err := root.Readlink(name); err == nil {
 				files++
 				return header(protocol.FileHeader{Name: name, Link: to})
@@ -92,8 +92,8 @@ func Send(w io.Writer, dir string, links bool, want func(name string, st fs.File
 }
 
 // Receive hands each file to save, which has to read all of it.
-func Receive(r io.Reader, save func(protocol.FileHeader, io.Reader) error) (skipped int64, err error) {
-	space := int64(protocol.MaxFileBytes)
+func Receive(r io.Reader, limits protocol.FileLimits, save func(protocol.FileHeader, io.Reader) error) (skipped int64, err error) {
+	space := limits.Bytes
 	for n := 0; ; n++ {
 		var size [4]byte
 		if _, err := io.ReadFull(r, size[:]); err != nil {
@@ -114,7 +114,7 @@ func Receive(r io.Reader, save func(protocol.FileHeader, io.Reader) error) (skip
 		if h.Name == "" {
 			return max(0, h.Size), nil
 		}
-		if space -= h.Size; h.Size < 0 || space < 0 || n >= protocol.MaxFiles || !filepath.IsLocal(h.Name) || filepath.Clean(h.Name) != h.Name || h.Name == "." {
+		if space -= h.Size; h.Size < 0 || space < 0 || n >= limits.Files || h.Link != "" && !limits.Links || !filepath.IsLocal(h.Name) || filepath.Clean(h.Name) != h.Name || h.Name == "." {
 			return 0, errDamaged
 		}
 		if err := save(h, io.LimitReader(r, h.Size)); err != nil {

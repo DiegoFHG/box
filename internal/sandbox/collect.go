@@ -29,6 +29,7 @@ type collector struct {
 	files *io.PipeWriter // once the mark has come
 	done  chan struct{}
 	root  *os.Root
+	large bool // for packages
 	uid   int
 	gid   int
 
@@ -94,10 +95,11 @@ func (c *collector) read(r io.Reader) {
 }
 
 func (c *collector) save(r io.Reader) (err error) {
-	c.left, err = files.Receive(r, func(h protocol.FileHeader, from io.Reader) error {
-		if h.Link != "" {
-			return errors.New("only ordinary files can be handed back")
-		}
+	limits := protocol.OutFiles
+	if c.large {
+		limits = protocol.LargeFiles
+	}
+	c.left, err = files.Receive(r, limits, func(h protocol.FileHeader, from io.Reader) error {
 		if err := c.file(h, from); err != nil {
 			return err
 		}
@@ -116,6 +118,9 @@ func (c *collector) file(h protocol.FileHeader, r io.Reader) error {
 				return err
 			}
 		}
+	}
+	if h.Link != "" { // only for packages, whose folder nothing on this server uses
+		return c.root.Symlink(h.Link, h.Name)
 	}
 	mode := os.FileMode(0o644)
 	if h.Run {
@@ -140,6 +145,9 @@ func (c *collector) finish(hist *history.Record, messages io.Writer) {
 		<-c.done
 	}
 	for _, h := range c.saved {
+		if c.large {
+			break // too many to list
+		}
 		hist.Add(protocol.Event{Type: "file", Name: h.Name, Count: uint64(h.Size)})
 	}
 	say := func(text string) {

@@ -46,19 +46,20 @@ type Event struct {
 }
 
 type RunInfo struct {
-	Image   string   `json:"image"`
-	Args    []string `json:"args,omitempty"`
-	Profile string   `json:"profile"`
-	Net     string   `json:"net"`
-	Allow   []string `json:"allow,omitempty"`
-	Files   bool     `json:"files,omitempty"`
-	Kill    []string `json:"kill,omitempty"`
-	Name    string   `json:"name,omitempty"`
-	Join    []string `json:"join,omitempty"`
-	Ports   []string `json:"ports,omitempty"`
-	Code    string   `json:"code,omitempty"`
-	Folders []string `json:"folders,omitempty"`
-	Only    []string `json:"only_programs,omitempty"`
+	Image    string   `json:"image"`
+	Args     []string `json:"args,omitempty"`
+	Profile  string   `json:"profile"`
+	Net      string   `json:"net"`
+	Allow    []string `json:"allow,omitempty"`
+	Files    bool     `json:"files,omitempty"`
+	Kill     []string `json:"kill,omitempty"`
+	Name     string   `json:"name,omitempty"`
+	Join     []string `json:"join,omitempty"`
+	Ports    []string `json:"ports,omitempty"`
+	Code     string   `json:"code,omitempty"`
+	Packages string   `json:"packages,omitempty"`
+	Folders  []string `json:"folders,omitempty"`
+	Only     []string `json:"only_programs,omitempty"`
 }
 
 // WatchConfig is what the watcher needs to know about its run.
@@ -78,6 +79,7 @@ type Command struct {
 	Dir   string
 	Stdin bool
 	Work  bool   // start in WorkInside, after copying CodeInside there
+	Large bool   // an installation: LargeFiles instead of the usual limits
 	Mark  string // if set, send the files of OutInside through standard output at the end, after this mark
 }
 
@@ -92,6 +94,19 @@ const (
 const (
 	MaxFiles     = 1000
 	MaxFileBytes = 256 << 20
+)
+
+// FileLimits says what a stream of files may hold.
+type FileLimits struct {
+	Files int
+	Bytes int64
+	Links bool
+}
+
+var (
+	OutFiles   = FileLimits{Files: MaxFiles, Bytes: MaxFileBytes}
+	CodeFiles  = FileLimits{Files: MaxFiles, Bytes: MaxFileBytes, Links: true}
+	LargeFiles = FileLimits{Files: 300_000, Bytes: 8 << 30, Links: true} // for installed packages
 )
 
 // FileHeader comes before each file that is handed back, itself after its length in 4 bytes. A header

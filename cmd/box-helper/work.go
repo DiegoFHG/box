@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -100,16 +101,24 @@ func runAndSend(path string, c protocol.Command) (int, error) {
 			break
 		}
 	}
-	if err := sendFiles(os.Stdout, c.Mark); err != nil {
+	if err := sendFiles(os.Stdout, c); err != nil {
 		fmt.Fprintln(os.Stderr, "box: could not hand back all files:", err)
 	}
 	return code, nil
 }
 
-func sendFiles(w io.Writer, mark string) error {
-	if _, err := io.WriteString(w, mark); err != nil {
+func sendFiles(w io.Writer, c protocol.Command) error {
+	if _, err := io.WriteString(w, c.Mark); err != nil {
 		return err
 	}
-	_, err := files.Send(w, protocol.OutInside, false, nil)
+	limits := protocol.OutFiles
+	if c.Large {
+		limits = protocol.LargeFiles
+		w = bufio.NewWriterSize(w, 1<<20)
+	}
+	_, err := files.Send(w, protocol.OutInside, limits, nil)
+	if b, ok := w.(*bufio.Writer); ok {
+		err = errors.Join(err, b.Flush())
+	}
 	return err
 }

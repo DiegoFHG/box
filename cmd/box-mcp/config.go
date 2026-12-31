@@ -22,6 +22,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/DiegoFHG/box/internal/options"
+	"github.com/DiegoFHG/box/internal/packages"
 	"github.com/DiegoFHG/box/internal/protocol"
 )
 
@@ -48,13 +49,15 @@ type config struct {
 		Allow []string `yaml:"allow"`
 		Block []string `yaml:"block"`
 	} `yaml:"network"`
-	Runs     int    `yaml:"runs"`     // at the same time
-	Sessions *int   `yaml:"sessions"` // open at the same time; 0 for none
-	Idle     string `yaml:"idle"`     // after which an unused session ends
+	Packages map[string]choice `yaml:"packages"` // by language; none unless given
+	Runs     int               `yaml:"runs"`     // at the same time
+	Sessions *int              `yaml:"sessions"` // open at the same time; 0 for none
+	Idle     string            `yaml:"idle"`     // after which an unused session ends
 
 	time    time.Duration
 	network string // for people and AIs
 	memory  int64
+	sets    map[string]*packages.Set // by image
 }
 
 var defaults = map[string]language{
@@ -77,7 +80,7 @@ func readConfig(file string) (*config, error) {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
 	if len(c.Languages) == 0 {
-		c.Languages = defaults
+		c.Languages = nil
 	}
 	if c.Runs == 0 {
 		c.Runs = 4
@@ -101,16 +104,25 @@ func readConfig(file string) (*config, error) {
 	if len(c.Network.Allow) > 0 && c.Network.Mode != "" && c.Network.Mode != "list" || c.Network.Mode == "list" && len(c.Network.Allow) == 0 {
 		return nil, fmt.Errorf("%s: network: allow goes with mode list", file)
 	}
+	if c.Languages == nil {
+		c.Languages = maps.Clone(defaults)
+		for n := range c.Packages {
+			if l, ok := c.Languages[n]; ok {
+				l.Note = "" // the list says it
+				c.Languages[n] = l
+			}
+		}
+	}
 	for name, l := range c.Languages {
 		if !languageName.MatchString(name) || l.Image == "" || len(l.Run) == 0 || l.File == "" || l.File != path.Base(l.File) || l.File == "out" || !goodName(l.File) {
 			return nil, fmt.Errorf("%s: language %q needs a simple name, an image, a file name and a command to run it with", file, name)
 		}
 		// box itself says what is wrong with the rest, now and not when the AI first runs something.
-		o, err := options.Parse(append([]string{"--json", "--container=false"}, c.options(l.Image)...))
+		o, err := options.Parse(append([]string{"--json", "--container=false"}, c.options("", l.Image)...))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
-		if s, err := options.ParseSession(c.options("--idle", c.Idle, l.Image)); err != nil {
+		if s, err := options.ParseSession(c.options("", "--idle", c.Idle, l.Image)); err != nil {
 			return nil, fmt.Errorf("%s: %w", file, err)
 		} else if s.Idle == 0 {
 			return nil, fmt.Errorf("%s: idle cannot be unlimited", file)
@@ -126,6 +138,9 @@ func readConfig(file string) (*config, error) {
 			}
 			c.network = "only " + strings.Join(names, ", ")
 		}
+	}
+	if err := c.readPackages(); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
 	}
 	return c, nil
 }
@@ -161,8 +176,8 @@ func (l language) keeps() bool { return len(l.Run) == 1 && protocol.Keepable(l.R
 
 func (c *config) names() []string { return slices.Sorted(maps.Keys(c.Languages)) }
 
-// options are the arguments for box that say what the AI may use.
-func (c *config) options(more ...string) []string {
+// options are the arguments for box that say what the AI may use with this image.
+func (c *config) options(image string, more ...string) []string {
 	a := []string{"--time", c.Limits.Time}
 	if c.Limits.Memory != "" {
 		a = append(a, "--memory", c.Limits.Memory)
@@ -182,5 +197,5 @@ func (c *config) options(more ...string) []string {
 	for _, d := range c.Network.Block {
 		a = append(a, "--block-net", d)
 	}
-	return append(a, more...)
+	return append(append(a, c.withSet(image)...), more...)
 }

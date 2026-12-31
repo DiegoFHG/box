@@ -273,7 +273,7 @@ func (s *session) run(conn *net.UnixConn, given []*os.File, r request) (res prot
 	go func() { // the files, then the command
 		defer close(begun)
 		if r.Code != "" {
-			if skipped, err := files.Send(s, r.Code, true, nil); err != nil || skipped > 0 {
+			if skipped, err := files.Send(s, r.Code, protocol.CodeFiles, nil); err != nil || skipped > 0 {
 				s.hist.Add(protocol.Event{Type: "alert", Result: strings.TrimSpace(fmt.Sprintf("--code: %d files were left out: only ordinary files are copied, at most %d and %d MB. %s", skipped, protocol.MaxFiles, protocol.MaxFileBytes>>20, errorText(err)))})
 			}
 		}

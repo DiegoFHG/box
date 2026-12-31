@@ -89,7 +89,7 @@ func readyKey(o *options.Options) (string, error) {
 		command = []any{o.Args, o.Entrypoint, o.Env, o.Workdir}
 	}
 	b, err := json.Marshal([]any{command, o.Image, o.Container, o.CodeFile, o.Strict, o.User, o.Net, allow, block, o.DNS, o.Memory, o.Disk, o.CPUs, o.PIDs,
-		o.Kill, o.Programs, o.TraceFiles, o.ImageMemory, o.Work, socket(), gvisorDir(), exe, runsc})
+		o.Kill, o.Programs, o.TraceFiles, o.ImageMemory, o.Work, o.PackagesFile, socket(), gvisorDir(), exe, runsc})
 	if err != nil {
 		return "", err
 	}
