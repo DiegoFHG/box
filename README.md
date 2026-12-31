@@ -112,6 +112,7 @@ Inside, the variable `EXAMPLE_API_KEY` holds a stand-in: random text, new for ea
 - **Places.** The stand-in is replaced in the headers where keys usually go: `Authorization` (also with a name and password), `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `X-Auth-Token`, `X-Auth-Key` and `Private-Token`. For an API that wants it elsewhere, say so when you add it: `--header NAME`, `--query NAME` for a parameter of the URL, or `--path`. It is never replaced in other places, such as the text of a message, because code could then publish the key through the API itself. `box trace` says when a stand-in was in the wrong place.
 - **Answers.** If the API repeats the key, box puts the stand-in back. For that it asks for answers that are not compressed, and refuses compressed ones.
 - **History.** `box trace` lists every request: method, address without parameters, and result.
+- **Cost.** About 6 ms per start, compared with `--net internet`, and one more process while it runs.
 - **Where it works.** Functions, `--container`, [sessions](#sessions), `box ready` and [AI apps](#for-ai-apps). Not with `--snapshot`, `box build`, or copies of a session.
 - **Where it is kept.** In `/var/lib/box/secrets`, readable by root only and not encrypted. `box secret` lists the names and hosts, never the keys. Adding one again replaces it for new runs; what runs already keeps the old one until it ends.
 

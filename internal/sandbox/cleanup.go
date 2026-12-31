@@ -88,14 +88,21 @@ func stopTask(ctx context.Context, t containerd.Task) error {
 			}
 		}
 	}
-	var opts []containerd.ProcessDeleteOpts
-	if st, err := t.Status(ctx); err == nil && st.Status == containerd.Created {
-		opts = append(opts, containerd.WithProcessKill) // its program never started
+	for try := 0; ; try++ {
+		var opts []containerd.ProcessDeleteOpts
+		if st, err := t.Status(ctx); err == nil && st.Status == containerd.Created {
+			opts = append(opts, containerd.WithProcessKill) // its program never started
+		}
+		_, err := t.Delete(ctx, opts...)
+		if err == nil || errdefs.IsNotFound(err) {
+			return nil
+		}
+		// A sandbox that is just ending by itself can be neither killed nor deleted for a moment.
+		if try == 100 || ctx.Err() != nil {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if _, err := t.Delete(ctx, opts...); err != nil && !errdefs.IsNotFound(err) {
-		return err
-	}
-	return nil
 }
 
 // reap removes runs whose box process is gone.
