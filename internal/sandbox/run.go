@@ -296,6 +296,10 @@ func Run(o *options.Options) (code int, err error) {
 		var in io.Reader
 		if sess != nil {
 			in, stdout = sess.inR, sess.outW
+		} else if o.Layer != "" {
+			never := endless{make(chan struct{})}
+			defer close(never.closed)
+			in = never
 		} else if o.Save != "" {
 			never := endless{make(chan struct{})}
 			defer close(never.closed)
@@ -466,6 +470,10 @@ func Run(o *options.Options) (code int, err error) {
 	if o.Save != "" {
 		isLoaded = whenLoaded(loaded)
 	}
+	var changed <-chan struct{}
+	if o.Layer != "" {
+		changed = collect.got
+	}
 	saved := false
 	guardDone, unguarded := (<-chan struct{})(g.done), (<-chan time.Time)(nil)
 	for {
@@ -504,6 +512,16 @@ func Run(o *options.Options) (code int, err error) {
 				}
 				saved = true
 			}
+		case <-changed:
+			changed = nil
+			if collect.err != nil {
+				return 125, collect.err
+			}
+			if err := saveLayer(ctx, id, o.Layer); err != nil {
+				return 125, err
+			}
+			saved = true
+			unix.PidfdSendSignal(sandbox, unix.SIGKILL, nil, 0)
 		case <-clientGone:
 			clientGone, reason, why = nil, "interrupted: box itself was stopped", protocol.EndStopped
 			task.Kill(ctx, syscall.SIGKILL)
@@ -540,7 +558,7 @@ func Run(o *options.Options) (code int, err error) {
 			}
 			used := peak() // its count goes away with the sandbox
 			peak = func() int64 { return used }
-			if collect != nil {
+			if collect != nil && (o.Layer == "" || saved) {
 				collect.finish(hist, messages)
 			}
 			// With nothing shared there is nothing to save, so the sandbox need not shut down in order.
@@ -572,6 +590,9 @@ func Run(o *options.Options) (code int, err error) {
 			}
 			if saved {
 				ended, why = "saved after loading", protocol.EndFinished
+				if o.Layer != "" {
+					ended = "finished, exit code 0"
+				}
 				return 0, nil
 			}
 			if reason == "" {
@@ -670,6 +691,12 @@ func (r *onEOF) Read(p []byte) (int, error) {
 }
 
 func getImage(ctx context.Context, client *containerd.Client, name string) (containerd.Image, error) {
+	if strings.HasPrefix(name, builtHere) {
+		return client.GetImage(ctx, name) // a step of a build
+	}
+	if image, err := builtImage(ctx, client, name); image != nil || err != nil {
+		return image, err
+	}
 	ref, err := reference.ParseDockerRef(name)
 	if err != nil {
 		return nil, fmt.Errorf("image %q: %w", name, err)
@@ -682,8 +709,16 @@ func getImage(ctx context.Context, client *containerd.Client, name string) (cont
 	} else if !errdefs.IsNotFound(err) {
 		return nil, err
 	}
+	return pullImage(ctx, client, name)
+}
+
+func pullImage(ctx context.Context, client *containerd.Client, name string) (containerd.Image, error) {
+	ref, err := reference.ParseDockerRef(name)
+	if err != nil {
+		return nil, fmt.Errorf("image %q: %w", name, err)
+	}
 	fmt.Fprintln(os.Stderr, "box: downloading", reference.FamiliarString(ref))
-	image, err = client.Pull(ctx, ref.String(), containerd.WithPullUnpack)
+	image, err := client.Pull(ctx, ref.String(), containerd.WithPullUnpack)
 	if err != nil {
 		return nil, fmt.Errorf("download %s: %w", reference.FamiliarString(ref), err)
 	}
@@ -702,7 +737,9 @@ func begin(id string, o *options.Options, hist *history.Record) error {
 	for _, f := range o.Folders {
 		info.Folders = append(info.Folders, f.String())
 	}
-	if o.Code != "" {
+	if o.Layer != "" {
+		info.Image = o.Build.Step
+	} else if o.Code != "" {
 		info.Code = o.Code
 	}
 	for _, p := range o.Ports {

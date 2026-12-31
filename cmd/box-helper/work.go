@@ -100,8 +100,15 @@ func runAndSend(path string, c protocol.Command) (int, error) {
 			break
 		}
 	}
+	if c.Stay && code != 0 {
+		return code, nil
+	}
 	if err := sendFiles(os.Stdout, c.Mark); err != nil {
 		fmt.Fprintln(os.Stderr, "box: could not hand back all files:", err)
+	}
+	if c.Stay {
+		io.Copy(io.Discard, os.Stdin)
+		select {}
 	}
 	return code, nil
 }

@@ -73,8 +73,12 @@ func (s *server) describe() string {
 	for _, n := range c.names() {
 		l := c.Languages[n]
 		fmt.Fprintf(&b, "- %s: %s", n, l.Image)
-		if l.Note != "" {
-			fmt.Fprintf(&b, " (%s)", l.Note)
+		note := l.Note
+		if p := s.built[l.Image]; p != "" {
+			note = strings.TrimPrefix(note+"; installed packages: "+p, "; ")
+		}
+		if note != "" {
+			fmt.Fprintf(&b, " (%s)", note)
 		}
 		b.WriteByte('\n')
 	}

@@ -78,6 +78,7 @@ type Command struct {
 	Dir   string
 	Stdin bool
 	Work  bool   // start in WorkInside, after copying CodeInside there
+	Stay  bool   // in a build: after that, wait, so that box can read what has changed
 	Mark  string // if set, send the files of OutInside through standard output at the end, after this mark
 }
 

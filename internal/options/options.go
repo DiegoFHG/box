@@ -32,17 +32,24 @@ const CodeInside = protocol.CodeInside
 var RuleNames = map[string][]protocol.Rule{"ptrace": {protocol.RulePtrace}, "lost-events": {protocol.RuleLost, protocol.RuleFull}, "launch-rate": {protocol.RuleRate}}
 
 type Options struct {
-	Image      string
-	Args       []string
-	Container  bool // an ordinary container instead of a function
-	Strict     bool
-	Code       string // the folder given with --code, and its image
-	CodeFile   string
-	Snapshot   bool   // start from a copy saved after loading
-	JSON       bool   // describe the run as one JSON object
-	Work       bool   // start in a writable folder
-	Mark       string // what comes before those files in the sandbox's output
-	Out        string // the folder for the files that the run hands back
+	Image     string
+	Args      []string
+	Container bool // an ordinary container instead of a function
+	Strict    bool
+	Code      string // the folder given with --code, and its image
+	CodeFile  string
+	Snapshot  bool   // start from a copy saved after loading
+	JSON      bool   // describe the run as one JSON object
+	Work      bool   // start in a writable folder
+	Mark      string // what comes before those files in the sandbox's output
+	Out       string // the folder for the files that the run hands back
+	Layer     string // in a build, the file for what the sandbox changed in the image
+	Build     struct {
+		File   string // the recipe, in the folder that Image names
+		Tar    string // where to save the image too
+		Update bool   // look for newer versions
+		Step   string // what the history calls the step
+	}
 	Restore    string // that copy
 	Save       string // where to save it, in the run that makes it
 	Stdin, TTY bool
@@ -111,11 +118,11 @@ var refused = map[string]string{
 	"mount":      "use -v FOLDER:PATH",
 }
 
-func Parse(args []string) (*Options, error) { return parse(args, false) }
+func Parse(args []string) (*Options, error) { return parse(args, "run") }
 
 // ParseSession reads the options of a session: a function that takes its commands later.
 func ParseSession(args []string) (*Options, error) {
-	o, err := parse(args, true)
+	o, err := parse(args, "session")
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +133,30 @@ func ParseSession(args []string) (*Options, error) {
 // What a session's options leave to its commands, or cannot do.
 var notForSessions = []string{"i", "t", "it", "ti", "d", "detach", "code", "json", "work", "out", "snapshot", "entrypoint", "w", "container", "strict"}
 
-func parse(args []string, session bool) (*Options, error) {
+// buildDefaults come before the options of whoever asks, so those win. What a step writes counts as memory.
+var buildDefaults = []string{"--container=false", "--memory", "4g", "--cpus", "2", "--pids", "512", "--time", "15m"}
+
+var notForBuilds = append([]string{"allow", "only-program", "join", "p", "publish", "v", "volume", "u", "user", "disk"}, notForSessions[:len(notForSessions)-2]...)
+
+// ParseBuild reads the options of box build. Limits and network are for each step.
+func ParseBuild(args []string) (*Options, error) {
+	o, err := parse(append(slices.Clone(buildDefaults), args...), "build")
+	if err != nil {
+		return nil, err
+	}
+	if len(o.Args) > 0 {
+		return nil, errors.New("use: box build --name NAME [options] FOLDER")
+	}
+	o.Programs = nil
+	// Installers start many programs at once, and what they do is recorded all the same.
+	for _, r := range []protocol.Rule{protocol.RuleRate, protocol.RuleLost, protocol.RuleFull} {
+		o.Kill[r] = false
+	}
+	return o, nil
+}
+
+func parse(args []string, kind string) (*Options, error) {
+	session, build := kind == "session", kind == "build"
 	o := &Options{}
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(discard{})
@@ -178,6 +208,11 @@ func parse(args []string, session bool) (*Options, error) {
 	if session {
 		fs.StringVar(&idle, "idle", "15m", "")
 	}
+	if build {
+		fs.StringVar(&o.Build.File, "f", "", "")
+		fs.StringVar(&o.Build.Tar, "tar", "", "")
+		fs.BoolVar(&o.Build.Update, "update", false, "")
+	}
 	fs.Bool("rm", true, "") // accepted for Docker habits; runs are always removed
 
 	if err := fs.Parse(args); err != nil {
@@ -188,6 +223,9 @@ func parse(args []string, session bool) (*Options, error) {
 			return nil, fmt.Errorf("unknown option %q; try: box help", name)
 		}
 		return nil, err
+	}
+	if fs.NArg() == 0 && build {
+		return nil, errors.New("no folder given; for example: box build --name data .")
 	}
 	if fs.NArg() == 0 {
 		return nil, errors.New("no image given; for example: box run -it python:3.13")
@@ -212,6 +250,13 @@ func parse(args []string, session bool) (*Options, error) {
 		if idle == "0" || idle == "none" {
 		} else if o.Idle, err = time.ParseDuration(idle); err != nil || o.Idle <= 0 {
 			return nil, fmt.Errorf("--idle: %q is not a duration such as 15m", idle)
+		}
+	}
+	if build {
+		for _, n := range notForBuilds {
+			if set[n] {
+				return nil, fmt.Errorf("box build does not take %s; it has the options for limits, network and variables", map[bool]string{true: "-" + n, false: "--" + n}[len(n) < 3])
+			}
 		}
 	}
 	from := defaultPolicy
@@ -440,6 +485,15 @@ func parse(args []string, session bool) (*Options, error) {
 	return o, nil
 }
 
+// AllowAlso adds a destination to those that can be reached.
+func (o *Options) AllowAlso(s string) error {
+	d, err := parseDestination(s)
+	if err == nil && !slices.Contains(o.Allow, d) {
+		o.Allow = append(o.Allow, d)
+	}
+	return err
+}
+
 func parseDestination(s string) (destination, error) {
 	bad := fmt.Errorf("--allow-net %q: use HOST:PORT, for example api.example.com:443", s)
 	host, port, ok := strings.Cut(s, ":")
@@ -488,6 +542,8 @@ func (o *Options) Profile() string {
 	switch {
 	case o.Session:
 		return "session"
+	case o.Layer != "":
+		return "build"
 	case !o.Container:
 		return "function"
 	case o.Strict:

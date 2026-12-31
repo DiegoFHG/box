@@ -70,6 +70,36 @@ A session is a sandbox that stays, for commands that build on each other. It kee
 - **What a copy repeats.** Copies continue with the same random numbers where a program made its own, as with `--snapshot`. OpenSSL is taken care of.
 - **What ends it.** A broken rule ends the whole session. Code can also end its own session on purpose, but not another one. `box trace` shows every command and program of a session.
 
+## Building images
+
+box makes images from a short list, without Docker and without a registry. Put a `box.yaml` in your project. Only `from` is needed:
+
+```yaml
+from: python:3.13-slim          # from a registry, or one that you built here
+system: [ffmpeg]                # packages of Debian, Ubuntu or Alpine
+python: [pandas, matplotlib]    # or a file: requirements.txt
+node: [lodash]                  # for images with npm
+copy: ./app                     # goes to /app, where programs then start; or {./app: /srv/app}
+run:                            # commands, after everything above
+  - python3 prepare.py
+env: {MODE: fast}
+command: python3 main.py
+```
+
+    box build --name data .
+    box run data                    # its command, or: box run data python3 other.py
+    box images                      # what was built here; box images remove NAME
+
+- **Where it runs.** Each step has a sandbox of its own, because packages and commands run code while an image is made. The step is root in there, which system packages need. That root exists only inside: on the server the sandbox is nobody, as always, and has no file of it. In `box run`, programs are never root.
+- **What it can reach.** Packages come from the official places: Debian, Ubuntu and Alpine for `system`, PyPI for `python`, npm for `node`. The commands under `run` have no network. `--allow-net HOST:PORT` adds a place, for example your own index: `--allow-net pypi.example.com:443 -e PIP_INDEX_URL=https://pypi.example.com/simple`. Values given with `-e` do not stay in the image; those under `env` do.
+- **Exact versions.** The first build writes `box.lock`, with the version of every package, and for Python and npm the checksum of its file. Keep it with your code. Later builds install the same or fail; they never take something else silently. `box build --update` looks for newer versions. Debian, Ubuntu and Alpine remove old versions from their sites, so `system` packages need that from time to time.
+- **Speed.** Each step is kept, and runs again only if it, or something before it, has changed.
+- **Limits.** 4 GB, 2 CPUs and 15 minutes for each step. What a step writes counts as memory, so very large packages need more, such as `--memory 12g`.
+- **Elsewhere.** `--tar data.tar` also saves the image for `docker load -i data.tar`. It is an ordinary image.
+- **What this does not do.** Packages are still somebody else's code, and end up next to yours. A bad one cannot harm the server, but it can change what your image does. `box.yaml` can ask for no more network, limits or folders; that takes an option on the command line. Files named `.git` are left out of `copy`, all others are taken.
+
+A name of an image that you built wins over the same name in a registry.
+
 ## For AI apps
 
 `box-mcp` lets AI apps such as Claude Code run code in box by themselves. It speaks the Model Context Protocol (MCP), which many AI apps support, in its newest version and the older ones. The app starts it on this same machine and talks to it directly, so there is no port and no service.
@@ -92,16 +122,18 @@ Without a settings file there are Python, JavaScript and shell, with the network
 ```yaml
 languages:            # replaces the three above
   python:
-    image: my-python-with-pandas:1
+    image: data       # for example one that you built
     file: main.py     # the name that the code gets
     run: [python3]    # the command before that name
-    note: has pandas and matplotlib      # tells the AI what it can use
+    note: use it for all calculations    # anything the AI should know
 limits: {memory: 1g, cpus: 2, pids: 100, time: 60s}
 network: {mode: list, allow: ["api.github.com:443"]}    # or mode: internet, or off
 runs: 4               # at the same time
 sessions: 4           # open at the same time, each with its own memory limit; 0 for none
 idle: 15m             # after which an unused session ends
 ```
+
+For packages, [build an image](#building-images) that has them. The AI is told what is in it, and the network can stay off. After building it again, restart the app.
 
 `/etc/box/policy.yaml` holds here too. To keep the files that runs hand back, start it with `--save FOLDER` and put that in the sudo rule as well. They are written with your rights and not root's, in a new folder for each run.
 
@@ -125,7 +157,7 @@ Use `--container` for programs that need to write files, or take `-p`, `-v`, `--
 `--memory`, `--cpus`, `--pids` and `--time` change the limits, and so does `--disk` for containers. `box help` lists everything.
 
 ### Never root
-Nothing in a sandbox runs as root. An image made for root runs as nobody instead, with `/tmp` as its home. `--user USER[:GROUP]` chooses another user, by name or number, and box refuses root there under any name. There are no privileges to regain: `su`, `sudo` and other set-user-id programs do nothing.
+Nothing in a sandbox runs as root, except inside [builds](#building-images). An image made for root runs as nobody instead, with `/tmp` as its home. `--user USER[:GROUP]` chooses another user, by name or number, and box refuses root there under any name. There are no privileges to regain: `su`, `sudo` and other set-user-id programs do nothing.
 
 Most images work this way. Programs that expect root at their start need one of these:
 
@@ -286,7 +318,7 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
 - List mode works by address, so other sites on the same shared CDN address are reachable too.
 - IPv6 is off inside sandboxes.
 - The network limits live in this server's firewall. If something clears or changes them (`iptables -F`, some firewall reloads), box notices, cuts the network and kills the sandboxes affected. They do not start again by themselves. Where `iptables` uses nf_tables, as on current systems, Linux reports each change and box reacts at once. On older ones box looks twice a second. A rule that someone adds in front of box's own, such as one that accepts everything, is not noticed.
-- Not in this version: image building, Compose files, joining a running sandbox (`exec`), named volumes and published UDP ports.
+- Not in this version: building from a Dockerfile, sending images to a registry, Compose files, joining a running sandbox (`exec`), named volumes and published UDP ports.
 
 ## Where things are
 | Folder | What it holds |
@@ -294,12 +326,13 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
 | `cmd/box` | the commands: `run`, `ps`, `logs`, `stop`, `trace` and the rest |
 | `cmd/box-mcp` | the server for AI apps |
 | `cmd/box-helper` | the small program box carries inside itself: watcher, guard, the waiting part of ready sandboxes, and the part of a session that runs its commands |
-| `internal/sandbox` | starting, saving, watching and ending sandboxes |
+| `internal/sandbox` | starting, saving, watching and ending sandboxes, and building images |
 | `internal/network` | links, firewall, name lookups and joined networks |
 | `internal/options` | the command line and policy files |
 | `internal/history` | the record of what each run did |
 | `internal/state` | which process owns which run |
 | `internal/erofs` | writing the read-only files that functions run from |
+| `internal/recipe` | `box.yaml` and `box.lock` |
 | `internal/protocol` | what box and its helper tell each other |
 | `internal/parts` | the helper and the two libraries inside box, with the libraries' C code in `src` |
 | `test` | the tests, with their small programs in `tools` |
@@ -310,6 +343,7 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
     ./test/json.sh                                                # results, writable folder, files handed back, 600 starts, about 60 s, also needs fakedns
     ./test/mcp.py                                                 # the server for AI apps, about 60 s, also needs fakedns, Python and sudo
     ./test/session.py                                             # sessions and their copies, about 100 s, also needs Python; its parts can run side by side
+    ./test/build.py                                               # building images, about 65 s, also needs fakedns, Python, ip and dpkg-deb; --real installs from the real sites
     ./test/snapshot.sh                                            # saved functions, about 60 s, also needs fakedns
     ./test/trace.sh                                               # histories, about 40 s
     ./test/ready.sh                                               # ready sandboxes, about 25 s

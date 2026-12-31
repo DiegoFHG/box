@@ -119,7 +119,11 @@ func spec(id, dir string, o *options.Options, image containerd.Image, waiter, li
 		mounts = append(mounts, specs.Mount{Destination: f.Inside, Type: "bind", Source: f.Host, Options: []string{"rbind", "rprivate", mode}})
 	}
 	if o.Strict {
-		mounts = append(mounts, specs.Mount{Destination: "/tmp", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777", "size=256m"}})
+		scratch := "size=256m"
+		if o.Layer != "" {
+			scratch = fmt.Sprintf("size=%d", o.Memory)
+		}
+		mounts = append(mounts, specs.Mount{Destination: "/tmp", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777", scratch}})
 		if o.Work {
 			mounts = append(mounts, specs.Mount{Destination: protocol.WorkInside, Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777", "size=256m"}})
 		}
@@ -129,6 +133,9 @@ func spec(id, dir string, o *options.Options, image containerd.Image, waiter, li
 				s.Root.Readonly = len(o.Programs) == 0 // see withPacks
 				return nil
 			})
+		if o.Layer != "" {
+			opts = append(opts, asRoot)
+		}
 	}
 	opts = append(opts, oci.WithMounts(mounts))
 	if packed != nil {
@@ -163,6 +170,17 @@ func imageConfig(image containerd.Image, o *options.Options) oci.SpecOpts {
 		return oci.WithImageConfigArgs(image, o.Args)
 	}
 	return oci.Compose(oci.WithImageConfig(image), oci.WithProcessArgs(append([]string{o.Entrypoint}, o.Args...)...))
+}
+
+// asRoot is for builds only, because installers of system packages expect it. This root exists only inside the
+// sandbox: gVisor itself still runs as nobody on the server, and has none of these capabilities there.
+func asRoot(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
+	s.Process.User = specs.User{}
+	s.Root.Readonly = false
+	s.Process.Env = append(slices.DeleteFunc(s.Process.Env, func(e string) bool { return strings.HasPrefix(e, "HOME=") }), "HOME=/root")
+	caps := []string{"CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID", "CAP_KILL", "CAP_SETFCAP", "CAP_SETGID", "CAP_SETUID", "CAP_SYS_CHROOT"}
+	s.Process.Capabilities = &specs.LinuxCapabilities{Bounding: caps, Effective: caps, Permitted: caps}
+	return nil
 }
 
 // neverRoot sets the user of a container. An image made for root runs as nobody instead. What counts is

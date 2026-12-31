@@ -25,6 +25,9 @@ const usage = `box runs container images in a gVisor sandbox. Nothing is reachab
   box ready [-n N] [options] IMAGE
                   keep N sandboxes started, so that box run with the same options
                   begins at once. Without IMAGE, list them. --stop ends them all
+  box build --name NAME [options] FOLDER
+                  make an image from the FOLDER/box.yaml; see below
+  box images      list the images that were built here. box images remove NAME
   box session ...       a sandbox that stays, for one command after another; see below
   box trace [RUN] what a run did: programs, network, lookups. Follows it while it
                   runs. Without RUN, the latest one. -l lists runs, --json for scripts
@@ -44,6 +47,18 @@ A session keeps its files between commands, and its variables with --keep:
   box session save SESSION NAME, box session start --from NAME, box session saved,
   box session forget NAME                           the same with a copy on disk
   box session stop SESSION
+
+A box.yaml lists what goes into an image; only from is needed. Then: box run NAME
+  from: python:3.13-slim          system: [ffmpeg]          python: [pandas]   (or requirements.txt)
+  node: [lodash]                  copy: ./app               run: [commands]
+  env: {NAME: value}              workdir: /app             command: python3 main.py
+Every step runs in a sandbox, as root inside it only. Packages come from the official places, and the
+exact versions go to box.lock. The commands under run have no network unless you allow it. Options for build:
+  -f FILE                   another file than box.yaml
+  --update                  look for newer versions than those in box.lock
+  --tar FILE                also save the image to a file, for docker load
+  --memory, --cpus, --pids, --time, --net, --allow-net, --block-net, --dns, -e, --policy
+                            as for run, for each step: 4 GB, 2 CPUs and 15 minutes unless you say so
 
 Options for run:
   --code FOLDER             copy this folder to /code and start there
@@ -112,6 +127,10 @@ func main() {
 		if o, err = options.Parse(os.Args[2:]); err == nil {
 			code, err = sandbox.Run(o)
 		}
+	case "build":
+		code, err = sandbox.Build(os.Args[2:])
+	case "images":
+		code, err = sandbox.Images(os.Args[2:])
 	case "session":
 		if len(os.Args) > 2 && os.Args[2] == "stop" {
 			code, err = stop(os.Args[3:])

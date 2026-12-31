@@ -27,7 +27,8 @@ type collector struct {
 	to    io.Writer
 	held  []byte         // output that may be the start of the mark
 	files *io.PipeWriter // once the mark has come
-	done  chan struct{}
+	got   chan struct{}  // closed when all files are here
+	done  chan struct{}  // closed when the output has ended
 	root  *os.Root
 	uid   int
 	gid   int
@@ -42,7 +43,7 @@ func newCollector(folder string, to io.Writer) (*collector, error) {
 	if err != nil {
 		return nil, fmt.Errorf("--out: %w", err)
 	}
-	c := &collector{to: to, root: root, done: make(chan struct{})}
+	c := &collector{to: to, root: root, got: make(chan struct{}), done: make(chan struct{})}
 	if st, err := root.Stat("."); err == nil {
 		if s, ok := st.Sys().(*syscall.Stat_t); ok {
 			c.uid, c.gid = int(s.Uid), int(s.Gid)
@@ -90,6 +91,7 @@ func (c *collector) Write(b []byte) (int, error) {
 func (c *collector) read(r io.Reader) {
 	defer close(c.done)
 	c.err = c.save(r)
+	close(c.got)
 	io.Copy(io.Discard, r)
 }
 

@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -67,6 +68,7 @@ func run(args []string) error {
 	if s.config, err = readConfig(configPath); err != nil {
 		return err
 	}
+	s.readBuilt()
 	if save != "" {
 		if s.save, err = newSaver(save); err != nil {
 			return fmt.Errorf("--save: %w", err)
@@ -92,6 +94,7 @@ func run(args []string) error {
 
 type server struct {
 	config *config
+	built  map[string]string // the images that were built here, and the packages in them
 	box    string
 	save   *saver
 	slots  chan struct{}
@@ -120,4 +123,17 @@ func (s *server) check() error {
 		fmt.Println("ok      ", image)
 	}
 	return nil
+}
+
+// readBuilt asks box which images were built here, to tell the AI what they contain.
+func (s *server) readBuilt() {
+	var list []struct{ Name, Packages string }
+	out, err := exec.Command(s.box, "images", "--json").Output()
+	if err != nil || json.Unmarshal(out, &list) != nil {
+		return // whatever is wrong shows when something runs
+	}
+	s.built = map[string]string{}
+	for _, i := range list {
+		s.built[i.Name] = i.Packages
+	}
 }

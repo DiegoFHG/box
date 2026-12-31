@@ -68,7 +68,9 @@ func packImage(ctx context.Context, client *containerd.Client, image containerd.
 	if ref, err := reference.ParseDockerRef(name); err == nil {
 		name = reference.FamiliarString(ref)
 	}
-	fmt.Fprintln(os.Stderr, "box: preparing", name, "for its first run")
+	if name = strings.TrimSuffix(strings.TrimPrefix(name, builtHere), ":latest"); !strings.HasPrefix(name, "step:") {
+		fmt.Fprintln(os.Stderr, "box: preparing", name, "for its first run")
+	}
 	if err := prunePacked(ctx, client); err != nil {
 		return "", err
 	}
@@ -288,7 +290,7 @@ func functionConfig(image containerd.Image, o *options.Options) oci.SpecOpts {
 			s.Process.Cwd = options.CodeInside
 		}
 		if o.Work && !o.Held && !o.Session {
-			b, err := json.Marshal(protocol.Command{Args: args, Dir: o.Workdir, Stdin: true, Work: true, Mark: o.Mark})
+			b, err := json.Marshal(protocol.Command{Args: args, Dir: o.Workdir, Stdin: true, Work: true, Stay: o.Layer != "", Mark: o.Mark})
 			if err != nil {
 				return err
 			}
@@ -317,7 +319,7 @@ func withPacks(p *packs, o *options.Options) oci.SpecOpts {
 		}
 		s.Annotations["dev.gvisor.spec.rootfs.source"] = p.image
 		s.Annotations["dev.gvisor.spec.rootfs.type"] = "erofs"
-		if len(o.Programs) > 0 {
+		if len(o.Programs) > 0 || o.Layer != "" {
 			// Only with an overlay does gVisor report whether a program's file came with the image,
 			// and it leaves the overlay out for a read-only root. The files still belong to root.
 			s.Root.Readonly = false
