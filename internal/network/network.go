@@ -5,22 +5,27 @@
 package network
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
+	"golang.org/x/sys/unix"
 
 	"github.com/DiegoFHG/box/internal/options"
 	"github.com/DiegoFHG/box/internal/state"
@@ -35,6 +40,8 @@ type Network struct {
 	link     string
 	Host, IP netip.Addr
 	DNS      *resolver
+	Gateway  []*os.File        // where the secrets' gateway listens, one for each port
+	moved    map[uint16]uint16 // from those ports to the ones that the sandbox uses
 	stop     chan struct{}
 	reports  *ruleReports // nil if Linux does not report changes here
 	fixed    int          // how many rules must stay in place
@@ -99,6 +106,7 @@ func Setup(id string, o *options.Options, log func(name, result string)) (n *Net
 			if n.DNS != nil {
 				n.DNS.close()
 			}
+			n.CloseGateway()
 			n.stopReports()
 			Teardown(id)
 		}
@@ -122,6 +130,9 @@ func Setup(id string, o *options.Options, log func(name, result string)) (n *Net
 	if err = n.pickAddresses(o.Name); err != nil {
 		return n, err
 	}
+	if err = n.listenForGateway(o.GatewayPorts); err != nil {
+		return n, fmt.Errorf("gateway: %w", err)
+	}
 	if err = n.firewall(o); err != nil {
 		return n, err
 	}
@@ -142,6 +153,7 @@ func Setup(id string, o *options.Options, log func(name, result string)) (n *Net
 	}
 	r := &resolver{client: n.IP, upstream: o.DNS, log: log, open: n.openAddress}
 	r.offline = o.Net == "off"
+	r.gateway, r.host = o.GatewayNames, n.Host
 	if len(o.Join) > 0 {
 		r.member = func(name string) (netip.Addr, bool) { return findMember(id, o.Join, name) }
 	}
@@ -199,6 +211,7 @@ func (n *Network) LogGroup() uint16 {
 func (n *Network) firewall(o *options.Options) error {
 	out, in, list, ip := chainOut(n.id), chainIn(n.id), chainList(n.id), n.IP.String()
 	allow, drop, group := chainAllow(n.id), chainDrop(n.id), strconv.Itoa(int(n.LogGroup()))
+	tables := map[string][]string{}
 	rules := [][]string{
 		{"-A", allow, "-j", "NFLOG", "--nflog-group", group, "--nflog-prefix", "allowed"},
 		{"-A", allow, "-j", "CONNMARK", "--set-mark", recorded},
@@ -240,9 +253,14 @@ func (n *Network) firewall(o *options.Options) error {
 		}
 		rules = append(rules, []string{"-A", in, "-s", ip, "-d", n.Host.String(), "-p", proto, "--dport", "53", "-j", "ACCEPT"})
 	}
+	for _, real := range slices.Sorted(maps.Keys(n.moved)) {
+		to := []string{"-A", in, "-s", ip, "-d", n.Host.String(), "-p", "tcp", "--dport", strconv.Itoa(int(real))}
+		rules = append(rules, append(slices.Clone(to), "-m", "conntrack", "--ctstate", "ESTABLISHED", "-j", "ACCEPT"), append(to, "-j", allow))
+		tables["nat"] = append(tables["nat"], strings.Join([]string{"-I PREROUTING 1 -i", n.link, "-s", ip, "-d", n.Host.String(), "-p tcp --dport", strconv.Itoa(int(n.moved[real])),
+			"-m comment --comment", "box-" + n.id, "-j REDIRECT --to-ports", strconv.Itoa(int(real))}, " "))
+	}
 	rules = append(rules, []string{"-A", in, "-j", drop})
 	n.fixed = len(rules)
-	tables := map[string][]string{}
 	for _, c := range []string{out, in, list, allow, drop, chainPeers(n.id), chainCallers(n.id)} {
 		tables["filter"] = append(tables["filter"], ":"+c+" - [0:0]")
 	}
@@ -416,6 +434,48 @@ func (n *Network) expire() {
 	}
 }
 
+// listenForGateway takes any free ports, because this server may use the usual ones itself. The firewall leads the
+// sandbox there. The address does not exist yet.
+func (n *Network) listenForGateway(ports []uint16) error {
+	n.moved = map[uint16]uint16{}
+	c := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		var set error
+		err := c.Control(func(fd uintptr) { set = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_FREEBIND, 1) })
+		return errors.Join(err, set)
+	}}
+	for _, port := range ports {
+		l, err := c.Listen(context.Background(), "tcp4", netip.AddrPortFrom(n.Host, 0).String())
+		if err != nil {
+			return err
+		}
+		f, err := l.(*net.TCPListener).File()
+		n.moved[uint16(l.Addr().(*net.TCPAddr).Port)] = port
+		l.Close()
+		if err != nil {
+			return err
+		}
+		n.Gateway = append(n.Gateway, f)
+	}
+	return nil
+}
+
+// Moved says which address a connection to the gateway was for, to tell the watcher.
+func (n *Network) Moved() map[string]string {
+	all := map[string]string{}
+	for real, asked := range n.moved {
+		all[netip.AddrPortFrom(n.Host, real).String()] = netip.AddrPortFrom(n.Host, asked).String()
+	}
+	return all
+}
+
+// CloseGateway gives up box's own copies of the listeners.
+func (n *Network) CloseGateway() {
+	for _, f := range n.Gateway {
+		f.Close()
+	}
+	n.Gateway = nil
+}
+
 func (n *Network) stopReports() {
 	if n.reports != nil {
 		n.reports.f.Close()
@@ -424,6 +484,7 @@ func (n *Network) stopReports() {
 
 func (n *Network) Close() error {
 	close(n.stop)
+	n.CloseGateway()
 	n.stopReports()
 	if n.DNS != nil {
 		n.DNS.close()

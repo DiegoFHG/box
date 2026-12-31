@@ -102,7 +102,7 @@ func startWatcher(history, dir string, o *options.Options, n *network.Network, r
 		}
 		defer fw.Close()
 		files = append(files, fw)
-		conf.Resolver = n.Host.String() + ":53"
+		conf.Resolver, conf.Moved = n.Host.String()+":53", n.Moved()
 	}
 	arg, err := json.Marshal(conf)
 	if err != nil {

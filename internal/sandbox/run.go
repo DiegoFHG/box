@@ -178,6 +178,14 @@ func Run(o *options.Options) (code int, err error) {
 			}
 		}
 	}
+	var gate *gateway
+	if len(o.Secrets) > 0 {
+		if gate, err = newGateway(ctx, client, image, id, o); err != nil {
+			return 125, err
+		}
+		defer gate.stop()
+		o.GatewayEnv, o.GatewayTrust = gate.variables, gate.trust
+	}
 	starting, cancel := context.WithCancel(ctx)
 	defer cancel()
 	started := startDeadline(id, cancel)
@@ -243,6 +251,11 @@ func Run(o *options.Options) (code int, err error) {
 			return 125, err
 		}
 		defer netw.Close()
+	}
+	if gate != nil {
+		if err := gate.start(o, netw, hist); err != nil {
+			return 125, fmt.Errorf("gateway: %w", err)
+		}
 	}
 	g, reports, err := startGuard(o)
 	if err != nil {
@@ -748,6 +761,7 @@ func begin(id string, o *options.Options, hist *history.Record) error {
 	for _, d := range o.Allow {
 		info.Allow = append(info.Allow, d.String())
 	}
+	info.Allow, info.Secrets = append(info.Allow, o.GatewayText...), o.Secrets
 	unlock, err := state.Lock("names.lock")
 	if err != nil {
 		return err

@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"time"
 
+	"github.com/DiegoFHG/box/internal/drop"
 	"github.com/DiegoFHG/box/internal/protocol"
 )
 
@@ -21,7 +22,7 @@ func watch(args []string) error {
 	if len(args) != 1 {
 		return errors.New("watch is started by box itself")
 	}
-	if err := dropPrivileges(); err != nil {
+	if err := drop.Privileges(32); err != nil {
 		return fmt.Errorf("watcher: %w", err)
 	}
 	var conf protocol.WatchConfig
@@ -29,7 +30,7 @@ func watch(args []string) error {
 		return fmt.Errorf("watcher: %w", err)
 	}
 	debug.SetMemoryLimit(64 << 20)
-	w := &watcher{out: bufio.NewWriterSize(os.NewFile(4, "history"), 256<<10), seen: map[string]int64{}, online: conf.Resolver != "", resolver: conf.Resolver}
+	w := &watcher{out: bufio.NewWriterSize(os.NewFile(4, "history"), 256<<10), seen: map[string]int64{}, online: conf.Resolver != "", resolver: conf.Resolver, moved: conf.Moved}
 	in := make(chan protocol.Event, 8192)
 	j := &judge{WatchConfig: conf, guard: os.NewFile(5, "guard"), in: in}
 	w.judge = j
@@ -90,6 +91,7 @@ type watcher struct {
 	skipped  uint64
 	online   bool
 	resolver string
+	moved    map[string]string
 	// Connections wait briefly here so that gVisor's half (which program) and the firewall's half
 	// (what was decided) become one line.
 	asked, decided []protocol.Event
@@ -134,6 +136,9 @@ func (w *watcher) take(e protocol.Event) {
 		}
 		w.asked = append(w.asked, e)
 	case e.Type == "firewall":
+		if a := w.moved[e.Addr]; a != "" {
+			e.Addr = a
+		}
 		// Name holds the source port: retries and later packets of the same flow are one attempt.
 		key := e.Proto + e.Name + e.Addr
 		if last, ok := w.seen[key]; ok && e.Time-last < int64(time.Minute) {

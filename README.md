@@ -100,6 +100,28 @@ command: python3 main.py
 
 A name of an image that you built wins over the same name in a registry.
 
+## Secrets
+Code often needs a key for an API, and code that has a key can give it away. With a secret, the code never has it:
+
+    sudo box secret add EXAMPLE_API_KEY api.example.com        # asks for the key, or reads it from a file: ... < key.txt
+    sudo box run --secret EXAMPLE_API_KEY --code ./my-code python:3.13-slim python3 app.py
+
+Inside, the variable `EXAMPLE_API_KEY` holds a stand-in: random text, new for each run. The code uses it like the real key, with any ordinary library. Requests to `api.example.com` go through a small process outside the sandbox, which puts the key in place of the stand-in and sends them on. A stand-in is worth nothing anywhere else.
+
+- **Hosts.** A key only ever goes to the hosts given with it, by their exact names, over HTTPS with the certificate checked. `--secret` lets the code reach these hosts and nothing more; add `--allow-net` or `--net internet` for others. Private addresses stay blocked.
+- **Places.** The stand-in is replaced in the headers where keys usually go: `Authorization` (also with a name and password), `X-Api-Key`, `Api-Key`, `X-Goog-Api-Key`, `X-Auth-Token`, `X-Auth-Key` and `Private-Token`. For an API that wants it elsewhere, say so when you add it: `--header NAME`, `--query NAME` for a parameter of the URL, or `--path`. It is never replaced in other places, such as the text of a message, because code could then publish the key through the API itself. `box trace` says when a stand-in was in the wrong place.
+- **Answers.** If the API repeats the key, box puts the stand-in back. For that it asks for answers that are not compressed, and refuses compressed ones.
+- **History.** `box trace` lists every request: method, address without parameters, and result.
+- **Where it works.** Functions, `--container`, [sessions](#sessions), `box ready` and [AI apps](#for-ai-apps). Not with `--snapshot`, `box build`, or copies of a session.
+- **Where it is kept.** In `/var/lib/box/secrets`, readable by root only and not encrypted. `box secret` lists the names and hosts, never the keys. Adding one again replaces it for new runs; what runs already keeps the old one until it ends.
+
+What it does not do:
+- The code can still use the key for all that the API allows, as long as it runs. Give it a key with few rights and a spending limit.
+- An API that shows the key in a changed form, for example encoded or in pieces, can give it away. So can one that lets people read back the headers they sent, at another host.
+- These do not work with the stand-in: requests signed with the key (AWS), web sockets, keys in the body of a request, and programs that accept only a certain certificate. Java programs do not trust box's certificate, because Java keeps its own list.
+
+The sandbox trusts one more certificate authority, made for this run and used only for these hosts. Its key stays outside. Python, Node.js, curl, Git and most others find it through variables such as `SSL_CERT_FILE`, which box sets unless you do. They then use the image's own list of authorities, plus this one.
+
 ## For AI apps
 
 `box-mcp` lets AI apps such as Claude Code run code in box by themselves. It speaks the Model Context Protocol (MCP), which many AI apps support, in its newest version and the older ones. The app starts it on this same machine and talks to it directly, so there is no port and no service.
@@ -128,6 +150,7 @@ languages:            # replaces the three above
     note: use it for all calculations    # anything the AI should know
 limits: {memory: 1g, cpus: 2, pids: 100, time: 60s}
 network: {mode: list, allow: ["api.github.com:443"]}    # or mode: internet, or off
+secrets: [EXAMPLE_API_KEY]    # from "box secret add"; the AI is told how to use it, and never sees it
 runs: 4               # at the same time
 sessions: 4           # open at the same time, each with its own memory limit; 0 for none
 idle: 15m             # after which an unused session ends
@@ -306,6 +329,7 @@ Every run records program launches with their arguments, connection attempts wit
 | off (default) | only itself |
 | `--net internet` | public addresses; never private ranges, cloud metadata, this server or other sandboxes |
 | `--allow-net HOST:PORT` | only the listed names and ports |
+| `--secret NAME` | only the hosts of that [secret](#secrets), on top of what else is allowed |
 | `--join NETWORK` | also the sandboxes that joined the same one |
 
 If your infrastructure has public addresses, add them with `--block-net CIDR`.
@@ -329,6 +353,8 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
 | `internal/sandbox` | starting, saving, watching and ending sandboxes, and building images |
 | `internal/network` | links, firewall, name lookups and joined networks |
 | `internal/options` | the command line and policy files |
+| `internal/secrets` | the keys, and the process that puts them into requests |
+| `internal/drop` | how the helper processes give up their rights |
 | `internal/history` | the record of what each run did |
 | `internal/state` | which process owns which run |
 | `internal/erofs` | writing the read-only files that functions run from |
@@ -343,6 +369,7 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
     ./test/json.sh                                                # results, writable folder, files handed back, 600 starts, about 60 s, also needs fakedns
     ./test/mcp.py                                                 # the server for AI apps, about 60 s, also needs fakedns, Python and sudo
     ./test/session.py                                             # sessions and their copies, about 100 s, also needs Python; its parts can run side by side
+    ./test/secret.py                                              # secrets, and code that tries to get them, about 45 s, also needs fakedns, Python, openssl and ip
     ./test/build.py                                               # building images, about 65 s, also needs fakedns, Python, ip and dpkg-deb; --real installs from the real sites
     ./test/snapshot.sh                                            # saved functions, about 60 s, also needs fakedns
     ./test/trace.sh                                               # histories, about 40 s

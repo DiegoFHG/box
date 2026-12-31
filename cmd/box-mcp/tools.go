@@ -83,6 +83,12 @@ func (s *server) describe() string {
 		b.WriteByte('\n')
 	}
 	fmt.Fprintf(&b, "Network: %s. Memory: %d MB. Time: at most %s.", c.network, c.memory>>20, c.time)
+	for i, k := range c.keys {
+		if i == 0 {
+			b.WriteString("\nKeys: these variables hold a stand-in for a key that you and the code cannot see. Use it like the real key, over https; it is replaced on the way out, and only for these hosts and places.")
+		}
+		fmt.Fprintf(&b, "\n- %s: for %s, in the %s", k.Name, strings.Join(k.Names(), ", "), k.Where())
+	}
 	return b.String()
 }
 

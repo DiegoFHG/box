@@ -67,12 +67,12 @@ func (r *Record) Add(e protocol.Event) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if e.Type == "lookup" {
+	if e.Type == "lookup" || e.Type == "request" {
 		if r.used >= protocol.MaxLookups {
 			return nil
 		}
 		if r.used += len(b) + 1; r.used >= protocol.MaxLookups {
-			b, _ = json.Marshal(protocol.Event{Time: e.Time, Type: "full", Name: "lookups"})
+			b, _ = json.Marshal(protocol.Event{Time: e.Time, Type: "full", Name: "lookups and requests"})
 		}
 	}
 	_, err = r.F.Write(append(b, '\n'))

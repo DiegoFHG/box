@@ -12,11 +12,12 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/DiegoFHG/box/internal/drop"
 	"github.com/DiegoFHG/box/internal/protocol"
 )
 
 func runGuard() error {
-	if err := dropPrivileges(unix.CAP_KILL); err != nil {
+	if err := drop.Privileges(32, unix.CAP_KILL); err != nil {
 		return fmt.Errorf("guard: %w", err)
 	}
 	const control, reports = 3, 4

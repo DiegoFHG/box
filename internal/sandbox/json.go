@@ -93,6 +93,7 @@ func networkText(o *options.Options) string {
 	for _, d := range o.Allow {
 		names = append(names, d.String())
 	}
+	names = append(names, o.GatewayText...)
 	return "only " + strings.Join(names, ", ")
 }
 

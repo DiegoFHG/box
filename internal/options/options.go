@@ -25,6 +25,8 @@ import (
 
 var runName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
 
+var secretName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
+
 // CodeInside is where a function finds its code.
 const CodeInside = protocol.CodeInside
 
@@ -61,7 +63,15 @@ type Options struct {
 	Net      string // off, internet or list
 	Allow    []destination
 	BlockNet []netip.Prefix
+	Secrets  []string // names; see box secret
 	DNS      netip.AddrPort
+
+	// Set by box itself, from the secrets.
+	GatewayNames map[string]bool
+	GatewayPorts []uint16
+	GatewayText  []string // for people
+	GatewayEnv   func(have []string) []string
+	GatewayTrust []byte
 
 	Memory int64
 	Disk   int64
@@ -136,7 +146,7 @@ var notForSessions = []string{"i", "t", "it", "ti", "d", "detach", "code", "json
 // buildDefaults come before the options of whoever asks, so those win. What a step writes counts as memory.
 var buildDefaults = []string{"--container=false", "--memory", "4g", "--cpus", "2", "--pids", "512", "--time", "15m"}
 
-var notForBuilds = append([]string{"allow", "only-program", "join", "p", "publish", "v", "volume", "u", "user", "disk"}, notForSessions[:len(notForSessions)-2]...)
+var notForBuilds = append([]string{"allow", "only-program", "secret", "join", "p", "publish", "v", "volume", "u", "user", "disk"}, notForSessions[:len(notForSessions)-2]...)
 
 // ParseBuild reads the options of box build. Limits and network are for each step.
 func ParseBuild(args []string) (*Options, error) {
@@ -162,7 +172,7 @@ func parse(args []string, kind string) (*Options, error) {
 	fs.SetOutput(discard{})
 	var both bool
 	var memory, disk, limit, dns string
-	var allow, block, env, rules, programs, folders, ports, join listFlag
+	var allow, block, env, rules, programs, folders, ports, join, secrets listFlag
 	fs.Var(&join, "join", "")
 	var policyFile string
 	fs.BoolVar(&o.Detached, "d", false, "")
@@ -191,6 +201,7 @@ func parse(args []string, kind string) (*Options, error) {
 	fs.Var(&allow, "allow-net", "")
 	fs.Var(&block, "block-net", "")
 	fs.StringVar(&dns, "dns", "", "")
+	fs.Var(&secrets, "secret", "")
 	fs.Var(&env, "e", "")
 	fs.Var(&env, "env", "")
 	fs.BoolVar(&o.TraceFiles, "trace-files", false, "")
@@ -458,6 +469,25 @@ func parse(args []string, kind string) (*Options, error) {
 	case o.Net != "off" && o.Net != "internet":
 		return nil, fmt.Errorf("--net %q: use off or internet", o.Net)
 	}
+	for _, s := range secrets {
+		if !secretName.MatchString(s) {
+			return nil, fmt.Errorf("--secret %q: use the name of one that was added with box secret add", s)
+		}
+		for _, e := range o.Env {
+			if k, _, _ := strings.Cut(e, "="); k == s {
+				return nil, fmt.Errorf("-e %s: this variable is for the secret of the same name", s)
+			}
+		}
+		if !slices.Contains(o.Secrets, s) {
+			o.Secrets = append(o.Secrets, s)
+		}
+	}
+	if len(o.Secrets) > 0 && o.Snapshot {
+		return nil, errors.New("--secret cannot be combined with --snapshot: each run has its own stand-in")
+	}
+	if len(o.Secrets) > 0 && o.Net == "off" {
+		o.Net = "list" // of nothing but their hosts
+	}
 	if len(o.Allow) > 0 && o.Net != "list" {
 		return nil, errors.New("--allow-net already limits the network, so use it without --net")
 	}
@@ -566,7 +596,7 @@ func (o *Options) Stderr() *os.File { return cmp.Or(o.Capture[1], os.Stderr) }
 
 // HelperErrors is where the watcher and guard complain. In the background there is nobody to read it.
 func HelperErrors(o *Options) io.Writer {
-	if o.Detached {
+	if o.Detached || o.Held { // whoever started a ready sandbox must not have to wait for its end
 		return nil
 	}
 	return os.Stderr

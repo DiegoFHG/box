@@ -23,6 +23,7 @@ import (
 
 	"github.com/DiegoFHG/box/internal/options"
 	"github.com/DiegoFHG/box/internal/protocol"
+	"github.com/DiegoFHG/box/internal/secrets"
 )
 
 const configPath = "/etc/box/mcp.yaml"
@@ -48,13 +49,15 @@ type config struct {
 		Allow []string `yaml:"allow"`
 		Block []string `yaml:"block"`
 	} `yaml:"network"`
-	Runs     int    `yaml:"runs"`     // at the same time
-	Sessions *int   `yaml:"sessions"` // open at the same time; 0 for none
-	Idle     string `yaml:"idle"`     // after which an unused session ends
+	Secrets  []string `yaml:"secrets"`  // names from box secret
+	Runs     int      `yaml:"runs"`     // at the same time
+	Sessions *int     `yaml:"sessions"` // open at the same time; 0 for none
+	Idle     string   `yaml:"idle"`     // after which an unused session ends
 
 	time    time.Duration
 	network string // for people and AIs
 	memory  int64
+	keys    []*secrets.Secret
 }
 
 var defaults = map[string]language{
@@ -101,6 +104,14 @@ func readConfig(file string) (*config, error) {
 	if len(c.Network.Allow) > 0 && c.Network.Mode != "" && c.Network.Mode != "list" || c.Network.Mode == "list" && len(c.Network.Allow) == 0 {
 		return nil, fmt.Errorf("%s: network: allow goes with mode list", file)
 	}
+	var hosts []string
+	for _, n := range c.Secrets {
+		s, err := secrets.Load(n)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+		c.keys, hosts = append(c.keys, s), append(hosts, s.Names()...)
+	}
 	for name, l := range c.Languages {
 		if !languageName.MatchString(name) || l.Image == "" || len(l.Run) == 0 || l.File == "" || l.File != path.Base(l.File) || l.File == "out" || !goodName(l.File) {
 			return nil, fmt.Errorf("%s: language %q needs a simple name, an image, a file name and a command to run it with", file, name)
@@ -124,7 +135,8 @@ func readConfig(file string) (*config, error) {
 			for _, d := range o.Allow {
 				names = append(names, d.String())
 			}
-			c.network = "only " + strings.Join(names, ", ")
+			slices.Sort(hosts)
+			c.network = "only " + strings.Join(append(names, slices.Compact(hosts)...), ", ")
 		}
 	}
 	return c, nil
@@ -181,6 +193,9 @@ func (c *config) options(more ...string) []string {
 	}
 	for _, d := range c.Network.Block {
 		a = append(a, "--block-net", d)
+	}
+	for _, n := range c.Secrets {
+		a = append(a, "--secret", n)
 	}
 	return append(a, more...)
 }

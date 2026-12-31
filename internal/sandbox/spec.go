@@ -61,6 +61,9 @@ func writeFiles(dir, id string, o *options.Options, n *network.Network) error {
 		dns, hosts = fmt.Sprintf("%-64s\n", strings.TrimSpace(dns)), hosts+strings.Repeat("\n", max(0, 256-len(hosts)))
 	}
 	files := map[string]string{"resolv.conf": dns, "hosts": hosts, "hostname": id + "\n"}
+	if o.GatewayTrust != nil {
+		files["ca.pem"] = string(o.GatewayTrust)
+	}
 	if o.Container {
 		for name, text := range files {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
@@ -95,7 +98,13 @@ func spec(id, dir string, o *options.Options, image containerd.Image, waiter, li
 	if o.Strict {
 		opts = append(opts, oci.WithEnv([]string{"HOME=/tmp"}))
 	}
-	opts = append(opts, oci.WithEnv(o.Env), oci.WithNoNewPrivileges,
+	opts = append(opts, oci.WithEnv(o.Env))
+	if o.GatewayEnv != nil {
+		opts = append(opts, func(ctx context.Context, c oci.Client, k *containers.Container, s *oci.Spec) error {
+			return oci.WithEnv(o.GatewayEnv(s.Process.Env))(ctx, c, k, s)
+		})
+	}
+	opts = append(opts, oci.WithNoNewPrivileges,
 		oci.WithMemoryLimit(uint64(o.Memory)), oci.WithMemorySwap(o.Memory),
 		oci.WithCPUCFS(int64(o.CPUs*100000), 100000), oci.WithPidsLimit(o.PIDs))
 	opts = append(opts, oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.NetworkNamespace, Path: "/run/netns/" + network.NamespaceName(id)}))
@@ -109,6 +118,9 @@ func spec(id, dir string, o *options.Options, image containerd.Image, waiter, li
 	if o.Container {
 		for _, f := range []string{"resolv.conf", "hosts", "hostname"} {
 			mounts = append(mounts, specs.Mount{Destination: "/etc/" + f, Type: "bind", Source: filepath.Join(dir, f), Options: []string{"rbind", "ro"}})
+		}
+		if o.GatewayTrust != nil {
+			mounts = append(mounts, specs.Mount{Destination: trustInside, Type: "bind", Source: filepath.Join(dir, "ca.pem"), Options: []string{"rbind", "ro"}})
 		}
 	}
 	for _, f := range o.Folders {

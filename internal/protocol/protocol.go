@@ -59,11 +59,13 @@ type RunInfo struct {
 	Code    string   `json:"code,omitempty"`
 	Folders []string `json:"folders,omitempty"`
 	Only    []string `json:"only_programs,omitempty"`
+	Secrets []string `json:"secrets,omitempty"` // their names
 }
 
 // WatchConfig is what the watcher needs to know about its run.
 type WatchConfig struct {
-	Resolver string // empty when the network is off
+	Resolver string            // empty when the network is off
+	Moved    map[string]string // addresses in the firewall's reports, and what the program asked for
 	Kill     map[Rule]bool
 	Programs []string
 	Loading  bool // report when the program first waits for its input

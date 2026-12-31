@@ -46,6 +46,8 @@ type resolver struct {
 	log      func(name, result string)
 	member   func(name string) (netip.Addr, bool) // sandboxes on a joined network
 	offline  bool                                 // members only
+	gateway  map[string]bool                      // hosts that box asks itself, to add a secret
+	host     netip.Addr                           // where it does that
 
 	mu          sync.Mutex
 	sec, minute int64
@@ -233,6 +235,11 @@ func (r *resolver) answer(pkt []byte, max int) []byte {
 		ip, isMember = r.member(name)
 	}
 	switch {
+	case r.gateway[name] && q.Type == dm.TypeA: // does not count for the limit: nobody else is asked
+		res.Answers = []dm.Resource{{Header: dm.ResourceHeader{Name: q.Name, Class: dm.ClassINET, TTL: 60}, Body: &dm.AResource{A: r.host.As4()}}}
+		return reply(dm.RCodeSuccess, "through box, which adds the secret")
+	case r.gateway[name] && q.Type == dm.TypeAAAA:
+		return reply(dm.RCodeSuccess, "no IPv6")
 	case r.limited(name):
 		return reply(dm.RCodeRefused, "refused: too many lookups")
 	case isMember:
@@ -285,6 +292,39 @@ func (r *resolver) answer(pkt []byte, max int) []byte {
 		}
 	}
 	return reply(dm.RCodeSuccess, "ok")
+}
+
+// Blocked are the addresses that no sandbox may reach, and these too.
+func Blocked(more []netip.Prefix) []netip.Prefix {
+	return append(append([]netip.Prefix{}, privateNets...), more...)
+}
+
+// Lookup finds a name for box itself, by the same rules as for a sandbox.
+func Lookup(name string, upstream netip.AddrPort, blocked []netip.Prefix) (found []netip.Addr, err error) {
+	r := &resolver{upstream: upstream, blocked: blocked}
+	n, err := dm.NewName(name + ".")
+	if err != nil {
+		return nil, err
+	}
+	if isPrivateName(name) {
+		return nil, errors.New("this is a private name")
+	}
+	up, err := r.ask(dm.Question{Name: n, Type: dm.TypeA, Class: dm.ClassINET})
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range up.Answers {
+		if v, ok := a.Body.(*dm.AResource); ok {
+			if r.isBlocked(netip.AddrFrom4(v.A)) {
+				return nil, errors.New("it points to a blocked address")
+			}
+			found = append(found, netip.AddrFrom4(v.A))
+		}
+	}
+	if len(found) == 0 {
+		return nil, errors.New("not found")
+	}
+	return found, nil
 }
 
 func (r *resolver) ask(q dm.Question) (*dm.Message, error) {

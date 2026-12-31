@@ -175,6 +175,9 @@ func describe(id string, e protocol.Event, at time.Duration) string {
 		if len(e.Run.Ports) > 0 {
 			extra += "  ports: " + strings.Join(e.Run.Ports, ", ")
 		}
+		if len(e.Run.Secrets) > 0 {
+			extra += "  secrets: " + strings.Join(e.Run.Secrets, ", ")
+		}
 		if len(e.Run.Folders) > 0 {
 			extra += "  folders: " + history.Printable(strings.Join(e.Run.Folders, ", "), false)
 		}
@@ -208,6 +211,8 @@ func describe(id string, e protocol.Event, at time.Duration) string {
 		return line("KILL", history.Printable(e.Result, false)+by)
 	case "lookup":
 		return line("lookup", history.Printable(e.Name, true)+": "+history.Printable(e.Result, false))
+	case "request":
+		return line("request", history.Printable(e.Proto+" https://"+e.Name, false)+": "+history.Printable(e.Result, false))
 	case "lost":
 		return line("LOST", fmt.Sprintf("%d events from %s were not recorded", e.Count, e.Name))
 	case "full":

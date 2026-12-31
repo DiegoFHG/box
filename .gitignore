@@ -1,3 +1,4 @@
 # Built by build.sh
 internal/parts/helper.bin
 internal/parts/helper.sum
+__pycache__/

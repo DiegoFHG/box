@@ -39,14 +39,19 @@ func (s *server) sessionTools(srv *mcp.Server) {
 		kept += ", and the variables of " + strings.Join(keep, " and ") + ","
 	}
 	no := false
+	copying := " With copy_of, the new one begins as an exact copy of another as it is now, for example to try something risky or two ways on from the same point."
+	input := object{"language": object{"type": "string", "enum": s.config.names(), "description": "Needed unless copy_of is given. Languages with the same image can share a session."},
+		"copy_of": object{"type": "string", "description": "A session to copy"}}
+	if len(s.config.Secrets) > 0 { // box does not copy those
+		copying = ""
+		input = object{"language": object{"type": "string", "enum": s.config.names(), "description": "Languages with the same image can share a session."}}
+	}
 	srv.AddTool(&mcp.Tool{
 		Name: "start_session",
 		Description: "Start a sandbox that stays, for several run_code calls that build on each other. " + kept + " are kept between them. " +
-			fmt.Sprintf("At most %d can be open, and one ends after %s without a call. All of a session shares one memory limit. ", *s.config.Sessions, s.config.Idle) +
-			"With copy_of, the new one begins as an exact copy of another as it is now, for example to try something risky or two ways on from the same point. The result has the session to give to run_code.",
-		InputSchema: object{"type": "object", "additionalProperties": false, "properties": object{
-			"language": object{"type": "string", "enum": s.config.names(), "description": "Needed unless copy_of is given. Languages with the same image can share a session."},
-			"copy_of":  object{"type": "string", "description": "A session to copy"}}},
+			fmt.Sprintf("At most %d can be open, and one ends after %s without a call. All of a session shares one memory limit.", *s.config.Sessions, s.config.Idle) + copying +
+			" The result has the session to give to run_code.",
+		InputSchema: object{"type": "object", "additionalProperties": false, "properties": input},
 		Annotations: &mcp.ToolAnnotations{Title: "Start a session", DestructiveHint: &no, OpenWorldHint: &no},
 	}, handle(s.startSession))
 	srv.AddTool(&mcp.Tool{

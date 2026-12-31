@@ -450,6 +450,10 @@ type saved struct {
 // save copies the memory of the sandbox to disk, with all its files and programs. It goes on afterwards.
 func (s *session) save(ctx context.Context, dir string) (res protocol.Result) {
 	res = protocol.Result{Session: s.id, Ended: protocol.EndBox}
+	if len(s.o.Secrets) > 0 {
+		res.Message = "a session with secrets cannot be saved or copied: a copy would share its stand-ins"
+		return res
+	}
 	ctx, cancel := context.WithTimeout(ctx, loadTime)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, filepath.Join(launcherDir, s.id), "--root", filepath.Join("/run/containerd/runc", namespace),

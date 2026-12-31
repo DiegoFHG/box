@@ -47,15 +47,35 @@ func isAlpine(ctx context.Context, client *containerd.Client, image containerd.I
 	if b, err := os.ReadFile(known); err == nil {
 		return string(b) == "musl", nil
 	}
-	layers, err := image.RootFS(ctx)
+	answer := "other"
+	err := lookInto(ctx, client, image, "look-"+id, func(root *os.Root) bool {
+		for _, f := range []string{"lib/ld-musl-x86_64.so.1", "usr/lib/ld-musl-x86_64.so.1"} {
+			if _, err := root.Lstat(f); err == nil {
+				answer = "musl"
+				return true
+			}
+		}
+		return false
+	})
 	if err != nil {
 		return false, err
 	}
+	if err := os.MkdirAll(imagesDir, 0o700); err != nil {
+		return false, err
+	}
+	return answer == "musl", os.WriteFile(known, []byte(answer), 0o600)
+}
+
+// lookInto shows the layers of an image to found, the last one first, until that has what it wants.
+func lookInto(ctx context.Context, client *containerd.Client, image containerd.Image, look string, found func(*os.Root) bool) error {
+	layers, err := image.RootFS(ctx)
+	if err != nil {
+		return err
+	}
 	s := client.SnapshotService("")
-	look := "look-" + id
 	mounts, err := s.View(ctx, look, identity.ChainID(layers).String())
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer s.Remove(ctx, look)
 	var dirs []string
@@ -69,21 +89,16 @@ func isAlpine(ctx context.Context, client *containerd.Client, image containerd.I
 			}
 		}
 	}
-	answer := "other"
 	for _, d := range dirs {
 		root, err := os.OpenRoot(d) // an image's links must not lead out of it
 		if err != nil {
 			continue
 		}
-		for _, f := range []string{"lib/ld-musl-x86_64.so.1", "usr/lib/ld-musl-x86_64.so.1"} {
-			if _, err := root.Lstat(f); err == nil {
-				answer = "musl"
-			}
-		}
+		done := found(root)
 		root.Close()
+		if done {
+			break
+		}
 	}
-	if err := os.MkdirAll(imagesDir, 0o700); err != nil {
-		return false, err
-	}
-	return answer == "musl", os.WriteFile(known, []byte(answer), 0o600)
+	return nil
 }

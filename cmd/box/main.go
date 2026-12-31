@@ -14,6 +14,7 @@ import (
 
 	"github.com/DiegoFHG/box/internal/options"
 	"github.com/DiegoFHG/box/internal/sandbox"
+	"github.com/DiegoFHG/box/internal/secrets"
 )
 
 const usage = `box runs container images in a gVisor sandbox. Nothing is reachable unless you allow it.
@@ -28,6 +29,7 @@ const usage = `box runs container images in a gVisor sandbox. Nothing is reachab
   box build --name NAME [options] FOLDER
                   make an image from the FOLDER/box.yaml; see below
   box images      list the images that were built here. box images remove NAME
+  box secret ...        keys that code can use without seeing them; see below
   box session ...       a sandbox that stays, for one command after another; see below
   box trace [RUN] what a run did: programs, network, lookups. Follows it while it
                   runs. Without RUN, the latest one. -l lists runs, --json for scripts
@@ -47,6 +49,13 @@ A session keeps its files between commands, and its variables with --keep:
   box session save SESSION NAME, box session start --from NAME, box session saved,
   box session forget NAME                           the same with a copy on disk
   box session stop SESSION
+
+A secret is a key for an API, which box adds to requests outside the sandbox. Code gets a stand-in for it:
+  box secret add NAME HOST...       reads the key from standard input. NAME is also the variable inside, and
+                                    only these hosts ever get the key, over https. It replaces an older one
+                  --header NAME     put it into this header only, not the usual ones such as Authorization
+                  --query NAME      or into this parameter of the URL; --path: or anywhere in the URL's path
+  box secret, box secret remove NAME
 
 A box.yaml lists what goes into an image; only from is needed. Then: box run NAME
   from: python:3.13-slim          system: [ffmpeg]          python: [pandas]   (or requirements.txt)
@@ -83,6 +92,7 @@ Options for run:
                             no capabilities, 512 MB, 1 CPU, 10 seconds
   --net off|internet        off is the default; internet reaches public addresses only
   --allow-net HOST:PORT     reach only this destination (repeatable)
+  --secret NAME             let the code use this key, and reach its hosts (repeatable)
   --block-net CIDR          extra addresses to block (repeatable)
   --dns IP[:PORT]           public resolver to ask (default 1.1.1.1)
   -e NAME=VALUE             environment variable (repeatable)
@@ -129,6 +139,10 @@ func main() {
 		}
 	case "build":
 		code, err = sandbox.Build(os.Args[2:])
+	case "secret", "secrets":
+		code, err = sandbox.Secret(os.Args[2:])
+	case "gateway": // started by a run with secrets
+		err = secrets.Serve()
 	case "images":
 		code, err = sandbox.Images(os.Args[2:])
 	case "session":

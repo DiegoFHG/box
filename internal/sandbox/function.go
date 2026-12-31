@@ -189,6 +189,11 @@ func keepSum() string {
 }
 
 func PackOptions(o *options.Options) (err error) {
+	if os.Geteuid() == 0 {
+		if err := useSecrets(o); err != nil {
+			return err
+		}
+	}
 	if o.Code == "" || o.CodeFile != "" || os.Geteuid() != 0 {
 		return nil
 	}
