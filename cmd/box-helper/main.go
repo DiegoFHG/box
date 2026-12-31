@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 DiegoFHG
+
 // Command box-helper is the small program that box carries inside itself. On the server it is the watcher and
 // the guard of a run, each without privileges; inside a ready sandbox it waits for the command.
 package main

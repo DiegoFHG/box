@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 DiegoFHG
+
 // Package state keeps track of which box process owns which run.
 package state
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 DiegoFHG
+
 // Copies of a saved function continue from the same memory, so they would also share the state of
 // OpenSSL's random number generator, and with it their keys. OpenSSL starts afresh when it sees that it
 // is in a new process, which it learns from getpid. This library answers OpenSSL, and nobody else, with

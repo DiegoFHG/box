@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 DiegoFHG
+
 // fake public DNS server for tests; prints every name that reaches it
 package main
 

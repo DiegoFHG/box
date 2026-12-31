@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 DiegoFHG
+
 // Makes a thread of another process ask Linux to start a program, as code that has taken over gVisor would.
 #include <signal.h>
 #include <stdio.h>

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 DiegoFHG
+
 // Package parts carries the files that box contains: the helper and the two libraries for programs inside.
 // The sources of the libraries are in src. build.sh builds all three.
 package parts

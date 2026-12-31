@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 DiegoFHG
+
 // A memory allocator that box places inside Alpine-based sandboxes, through LD_PRELOAD.
 //
 // Alpine's C library, musl, returns memory to the kernel and asks for it again all the time. In gVisor

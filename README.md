@@ -2,6 +2,8 @@
 
 Runs untrusted code inside gVisor, quickly and closed off from the server. No virtual machine, no daemon. It runs functions by default, and ordinary containers when you ask for them. It runs one sandbox per command; deciding what runs where and when is left to other tools.
 
+**Experimental.** Nobody outside the project has reviewed its security yet. Do not rely on it alone for hostile code.
+
 ## What it needs
 - Linux on x86-64, root, `iptables` with NFLOG support (standard in most kernels)
 - containerd 2.x running at `/run/containerd/containerd.sock` (or set `BOX_CONTAINERD`)
@@ -231,3 +233,12 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
     ./test/images.sh ""; ./test/images.sh --container             # six popular images
 
 `attack.sh` needs outgoing access to 1.1.1.1 on port 80.
+
+## License
+Copyright (C) 2026 DiegoFHG
+
+box is free software under the [GNU Affero General Public License, version 3](LICENSE) only. It comes without any warranty.
+
+Additional permission under section 7 of that license: programs, images and code that you run with box do not come under box's license because box runs them or loads its libraries into them. You may license them as you like.
+
+The libraries built into box keep their own licenses, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Include that file and LICENSE when you pass on the built program. After changing a library, run `./notices.sh`.

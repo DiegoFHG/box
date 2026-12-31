@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 DiegoFHG
+
 // stress: random operations with content checks, from threads that pass blocks to each other, with forks
 #define _GNU_SOURCE
 #include <pthread.h>

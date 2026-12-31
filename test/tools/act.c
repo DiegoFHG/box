@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 DiegoFHG
+
 // Small actions for kill.sh, good and bad. Every bad one prints SURVIVED two seconds later if nothing stops it.
 #define _GNU_SOURCE
 #include <spawn.h>

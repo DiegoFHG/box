@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 DiegoFHG
+
 // Package network gives a sandbox its own link, firewall, name lookups and shared networks.
 package network
 
