@@ -169,7 +169,9 @@ try:
 
     if "--real" in sys.argv:
         print("-- real packages")
-        many = {"rpy": (f"from: {PY}\npython: [pandas]\n", "python3 -c \"import pandas as p; print(p.DataFrame({'a': [1, 2]}).a.sum())\"", "3\n"), "rjs": (f"from: {NODE}\nnode: [lodash]\n", "node -p \"require('lodash').sum([1, 2])\"", "3\n"), "rapt": ("from: ubuntu:24.04\nsystem: [jq]\n", "echo '{\"a\": 3}' | jq .a", "3\n")}
+        many = {"rpy": (f"from: {PY}\npython: [pandas]\n", "python3 -c \"import pandas as p; print(p.DataFrame({'a': [1, 2]}).a.sum())\"", "3\n"), "rjs": (f"from: {NODE}\nnode: [lodash]\n", "node -p \"require('lodash').sum([1, 2])\"", "3\n"), "rapt": ("from: ubuntu:24.04\nsystem: [jq]\n", "echo '{\"a\": 3}' | jq .a", "3\n"),
+            "rdeb": (f"from: {PY}\nsystem: [jq]\n", "echo '{\"a\": 3}' | jq .a", "3\n"), "ralp": ("from: test-alpine\nsystem: [jq, nodejs]\n", "echo '{\"a\": 3}' | jq .a; node -p 1", "3\n1\n")}
+        good("Alpine", build("alpine", "from: alpine:3.22\nrun: sed -i s/https:/http:/ /etc/apk/repositories\n", sites=False))  # the test's site has no certificate
         for n, (r, c, want) in many.items(): good(n, build(n, r)); check("works", sh(n, c), want)
     check("remove", [box("images", "remove", "test-app").returncode, box("images", "remove", "test-app").returncode], [0, 1])
     check("nothing is left of the builds", os.listdir("/var/lib/box/builds"), [])

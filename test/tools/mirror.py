@@ -24,7 +24,8 @@ class Index(http.server.BaseHTTPRequestHandler):
             if self.path.startswith("http://") and proxied.is_file():
                 body = proxied.read_bytes()
             elif self.path.startswith("http://"):  # as a proxy, for apt and apk
-                body = urllib.request.urlopen(urllib.request.Request(self.path, headers={"User-Agent": self.headers["User-Agent"]}), timeout=60).read()
+                site = self.path if "ubuntu.com/" in self.path else self.path.replace("http://", "https://", 1)
+                body = urllib.request.urlopen(urllib.request.Request(site, headers={"User-Agent": self.headers["User-Agent"]}), timeout=60).read()
             elif local.is_dir():
                 body = "".join(f'<a href="{HERE}/{path}/{f.name}">{f.name}</a><br>' for f in local.iterdir()).encode()
             elif local.is_file():
