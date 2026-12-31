@@ -42,39 +42,72 @@ func RunAny(o *options.Options) (int, error) {
 	return Run(o)
 }
 
-// RunJSON does the same and describes the run in one JSON object.
-func RunJSON(o *options.Options) (int, error) {
-	full := &fullOutput{}
-	var parts [2]*shortened
+// capture runs something that writes to two files, and keeps the start and the end of each.
+func capture(run func(stdout, stderr *os.File) error) (parts [2]*shortened, full *fullOutput, err error) {
+	full = &fullOutput{}
+	var to [2]*os.File
 	var reading sync.WaitGroup
 	for i := range parts {
 		r, w, err := os.Pipe()
 		if err != nil {
-			return 125, err
+			return parts, full, err
 		}
 		s := &shortened{full: full}
-		parts[i], o.Capture[i] = s, w
+		parts[i], to[i] = s, w
 		reading.Go(func() {
 			io.Copy(s, r)
 			r.Close()
 		})
 	}
-	began := time.Now()
-	code, err := RunAny(o)
-	took := time.Since(began)
-	for _, w := range o.Capture {
+	err = run(to[0], to[1])
+	for _, w := range to {
 		w.Close()
 	}
 	reading.Wait()
+	return parts, full, err
+}
 
-	res := &protocol.Result{Ended: protocol.EndBox, Network: o.Net}
-	if o.Net == "list" {
-		var names []string
-		for _, d := range o.Allow {
-			names = append(names, d.String())
-		}
-		res.Network = "only " + strings.Join(names, ", ")
+func addOutput(res *protocol.Result, parts [2]*shortened, full *fullOutput) {
+	see := full.keep(res.Run)
+	if parts[1] == nil {
+		return
 	}
+	res.Stdout, res.Stderr = parts[0].text(see), parts[1].text(see)
+	if parts[0].cut() || parts[1].cut() {
+		res.Cut = &protocol.CutOutput{Stdout: parts[0].total, Stderr: parts[1].total, See: see}
+	}
+}
+
+func printJSON(res *protocol.Result) error {
+	e := json.NewEncoder(os.Stdout)
+	e.SetEscapeHTML(false)
+	return e.Encode(res)
+}
+
+// networkText names what a sandbox can reach.
+func networkText(o *options.Options) string {
+	if o.Net != "list" {
+		return o.Net
+	}
+	var names []string
+	for _, d := range o.Allow {
+		names = append(names, d.String())
+	}
+	return "only " + strings.Join(names, ", ")
+}
+
+// RunJSON does the same and describes the run in one JSON object.
+func RunJSON(o *options.Options) (code int, err error) {
+	code = 125
+	var took time.Duration
+	parts, full, err := capture(func(out, errs *os.File) (err error) {
+		o.Capture = [2]*os.File{out, errs}
+		began := time.Now()
+		code, err = RunAny(o)
+		took = time.Since(began)
+		return err
+	})
+	res := &protocol.Result{Ended: protocol.EndBox, Network: networkText(o)}
 	if o.ID != "" {
 		if herr := readResult(res, o.ID, &took); herr != nil && err == nil {
 			err = herr
@@ -87,14 +120,8 @@ func RunJSON(o *options.Options) (int, error) {
 		res.ExitCode = nil
 	}
 	res.Seconds = float64(took.Milliseconds()) / 1000
-	see := full.keep(res.Run)
-	res.Stdout, res.Stderr = parts[0].text(see), parts[1].text(see)
-	if parts[0].cut() || parts[1].cut() {
-		res.Cut = &protocol.CutOutput{Stdout: parts[0].total, Stderr: parts[1].total, See: see}
-	}
-	e := json.NewEncoder(os.Stdout)
-	e.SetEscapeHTML(false)
-	return code, e.Encode(res)
+	addOutput(res, parts, full)
+	return code, printJSON(res)
 }
 
 // readResult takes from the history what the run did.
@@ -119,26 +146,11 @@ func readResult(res *protocol.Result, id string, took *time.Duration) error {
 		if json.Unmarshal(line, &e) != nil {
 			continue
 		}
-		note := func(list *[]string, text string) {
-			if len(*list) < maxListed && !slices.Contains(*list, text) {
-				*list = append(*list, text)
-			}
-		}
 		switch e.Type {
 		case "exec":
 			if began == 0 {
 				began = e.Time
 			}
-		case "connect":
-			if strings.HasPrefix(e.Result, "blocked") {
-				note(&res.Blocked, e.Addr+": "+e.Result)
-			}
-		case "lookup":
-			if why, refused := strings.CutPrefix(e.Result, "refused: "); refused && why != "record type" {
-				note(&res.Blocked, e.Name+": "+why)
-			}
-		case "alert":
-			note(&res.Warnings, e.Result)
 		case "file":
 			res.Files = append(res.Files, protocol.SavedFile{Name: e.Name, Size: e.Count})
 		case "end":
@@ -149,12 +161,37 @@ func readResult(res *protocol.Result, id string, took *time.Duration) error {
 			if began != 0 {
 				*took = time.Duration(e.Time - began)
 			}
+		default:
+			addEvent(res, e)
 		}
 	}
 	if len(res.Blocked) > 0 {
-		res.Message += "; some places are blocked by this sandbox's rules, so trying them again will not help"
+		res.Message += blockedText
 	}
 	return nil
+}
+
+const blockedText = "; some places are blocked by this sandbox's rules, so trying them again will not help"
+
+// addEvent adds what a program should know about one event.
+func addEvent(res *protocol.Result, e protocol.Event) {
+	note := func(list *[]string, text string) {
+		if len(*list) < maxListed && !slices.Contains(*list, text) {
+			*list = append(*list, text)
+		}
+	}
+	switch e.Type {
+	case "connect":
+		if strings.HasPrefix(e.Result, "blocked") {
+			note(&res.Blocked, e.Addr+": "+e.Result)
+		}
+	case "lookup":
+		if why, refused := strings.CutPrefix(e.Result, "refused: "); refused && why != "record type" {
+			note(&res.Blocked, e.Name+": "+why)
+		}
+	case "alert":
+		note(&res.Warnings, e.Result)
+	}
 }
 
 // shortened keeps the start and the end of what is written to it.

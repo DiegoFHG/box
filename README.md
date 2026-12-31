@@ -53,6 +53,23 @@ Build with `./build.sh`, which installs `/usr/local/bin/box` and `/usr/local/bin
 
 For faster starts, give `box ready` the same options, except `--out`: `box ready -n 3 --json --work --code ./my-code python:3.13-slim`. `--work` and `--out` cannot be combined with `--snapshot`.
 
+## Sessions
+
+A session is a sandbox that stays, for commands that build on each other. It keeps its files, the programs it left running, and with `--keep` also the variables of Python and Node.js. Everything else is as for a function: nobody, no shared folders, network off, and the same limits and rules.
+
+    box session start --name work python:3.13-slim
+    box session run --keep --code ./step1 work python3 main.py       # puts the folder's files in /work and runs one
+    box session run --keep --code ./step2 work python3 main.py       # still has step 1's variables
+    box session run work ls -la                                      # any other command, as a new process
+    box session stop work
+
+- **Limits.** `--time` is for each command, 10 seconds by default. A session ends after 15 minutes without a command (`--idle`). Memory, processors and processes are shared by all that runs in it. Commands given at the same time take turns.
+- **`box session run`** takes `--json`, `--time`, `--code`, `--out`, `-i`, `-e` and `-w`. `--out` hands back the files in `/work/out` that are new or changed since the command began.
+- **`--keep`** runs a Python or JavaScript file in an interpreter that stays. Errors and `exit` leave the variables there. So does running out of time, if the program stops when interrupted. An endless loop in JavaScript cannot be interrupted, so that costs the variables, but not the files. The result says `kept` or `lost`. JavaScript may use `import` and wait at the top level, and may declare the same name again.
+- **Copies.** `box session copy work` starts another session from exactly where this one is, with its variables, files and programs, in about 0.1 seconds. `box session save work NAME` keeps a copy on disk, for `box session start --from NAME`. It holds all of the session's memory, so also any secret in it. It works with the same version of box, gVisor and the image, on the same kind of processor. `box session saved` lists them and `box session forget NAME` removes one.
+- **What a copy repeats.** Copies continue with the same random numbers where a program made its own, as with `--snapshot`. OpenSSL is taken care of.
+- **What ends it.** A broken rule ends the whole session. Code can also end its own session on purpose, but not another one. `box trace` shows every command and program of a session.
+
 ## For AI apps
 
 `box-mcp` lets AI apps such as Claude Code run code in box by themselves. It speaks the Model Context Protocol (MCP), which many AI apps support, in its newest version and the older ones. The app starts it on this same machine and talks to it directly, so there is no port and no service.
@@ -66,7 +83,9 @@ The AI chooses the code, and nothing else. The images, limits and network come f
 
 The `""` matters: it means "without any options". Other apps want the same command in their own settings, usually as `"command": "sudo", "args": ["-n", "/usr/local/bin/box-mcp"]`.
 
-The AI gets two tools. `run_code` takes a language, the code, and if needed more files, input and a shorter time limit. It returns the result described above, with small text files and images from `out` inside it. `read_output` reads or searches output that was too long to show, only of runs from the same app. Every run starts from nothing, and ends if the app cancels it or closes.
+The AI gets five tools. `run_code` takes a language, the code, and if needed more files, input and a shorter time limit. It returns the result described above, with small text files and images from `out` inside it. `read_output` reads or searches output that was too long to show, only of runs from the same app. A run starts from nothing, and ends if the app cancels it or closes.
+
+With `start_session` the AI opens a [session](#sessions), and gives it to `run_code` to keep files and variables from call to call. It can also copy one, to try something without risking what it has. `end_session` closes it. An app can only use its own sessions, and all of them end with it.
 
 Without a settings file there are Python, JavaScript and shell, with the network off, 512 MB, 1 CPU and 30 seconds. To change that, write `/etc/box/mcp.yaml`:
 
@@ -80,6 +99,8 @@ languages:            # replaces the three above
 limits: {memory: 1g, cpus: 2, pids: 100, time: 60s}
 network: {mode: list, allow: ["api.github.com:443"]}    # or mode: internet, or off
 runs: 4               # at the same time
+sessions: 4           # open at the same time, each with its own memory limit; 0 for none
+idle: 15m             # after which an unused session ends
 ```
 
 `/etc/box/policy.yaml` holds here too. To keep the files that runs hand back, start it with `--save FOLDER` and put that in the sudo rule as well. They are written with your rights and not root's, in a new folder for each run.
@@ -272,7 +293,7 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
 |---|---|
 | `cmd/box` | the commands: `run`, `ps`, `logs`, `stop`, `trace` and the rest |
 | `cmd/box-mcp` | the server for AI apps |
-| `cmd/box-helper` | the small program box carries inside itself: watcher, guard and the waiting part of ready sandboxes |
+| `cmd/box-helper` | the small program box carries inside itself: watcher, guard, the waiting part of ready sandboxes, and the part of a session that runs its commands |
 | `internal/sandbox` | starting, saving, watching and ending sandboxes |
 | `internal/network` | links, firewall, name lookups and joined networks |
 | `internal/options` | the command line and policy files |
@@ -288,6 +309,7 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
     ./test/function.sh                                            # functions, about 40 s, also needs fakedns, gcc and erofs-utils
     ./test/json.sh                                                # results, writable folder, files handed back, 600 starts, about 60 s, also needs fakedns
     ./test/mcp.py                                                 # the server for AI apps, about 60 s, also needs fakedns, Python and sudo
+    ./test/session.py                                             # sessions and their copies, about 100 s, also needs Python; its parts can run side by side
     ./test/snapshot.sh                                            # saved functions, about 60 s, also needs fakedns
     ./test/trace.sh                                               # histories, about 40 s
     ./test/ready.sh                                               # ready sandboxes, about 25 s

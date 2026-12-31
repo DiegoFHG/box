@@ -65,16 +65,20 @@ type Options struct {
 	TraceFiles  bool
 	ImageMemory bool // leave out box's memory library
 
-	Name     string
-	Join     []string // networks shared with other sandboxes
-	Detached bool
-	ID       string      // the run's number, once it has one
-	Capture  [2]*os.File // where output and errors go, if not to box's own
-	Held     bool        // a ready sandbox, waiting for its command
-	Folders  []folder
-	Ports    []Port
-	Kill     map[protocol.Rule]bool
-	Programs []string // the only ones that may be launched, if any
+	Name        string
+	Join        []string // networks shared with other sandboxes
+	Detached    bool
+	ID          string        // the run's number, once it has one
+	Capture     [2]*os.File   // where output and errors go, if not to box's own
+	Session     bool          // takes one command after another
+	Idle        time.Duration // how long it stays without one
+	SessionArgs []string      // what it was started with
+	RestoreKey  string        // what a saved session was made with
+	Held        bool          // a ready sandbox, waiting for its command
+	Folders     []folder
+	Ports       []Port
+	Kill        map[protocol.Rule]bool
+	Programs    []string // the only ones that may be launched, if any
 }
 
 // destination is one --allow-net entry: a name or an address, and a TCP port.
@@ -107,7 +111,22 @@ var refused = map[string]string{
 	"mount":      "use -v FOLDER:PATH",
 }
 
-func Parse(args []string) (*Options, error) {
+func Parse(args []string) (*Options, error) { return parse(args, false) }
+
+// ParseSession reads the options of a session: a function that takes its commands later.
+func ParseSession(args []string) (*Options, error) {
+	o, err := parse(args, true)
+	if err != nil {
+		return nil, err
+	}
+	o.Session, o.SessionArgs, o.Work, o.Detached = true, args, true, true
+	return o, nil
+}
+
+// What a session's options leave to its commands, or cannot do.
+var notForSessions = []string{"i", "t", "it", "ti", "d", "detach", "code", "json", "work", "out", "snapshot", "entrypoint", "w", "container", "strict"}
+
+func parse(args []string, session bool) (*Options, error) {
 	o := &Options{}
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(discard{})
@@ -155,6 +174,10 @@ func Parse(args []string) (*Options, error) {
 	fs.Float64Var(&o.CPUs, "cpus", 0, "")
 	fs.Int64Var(&o.PIDs, "pids", 0, "")
 	fs.StringVar(&limit, "time", "", "")
+	idle := ""
+	if session {
+		fs.StringVar(&idle, "idle", "15m", "")
+	}
 	fs.Bool("rm", true, "") // accepted for Docker habits; runs are always removed
 
 	if err := fs.Parse(args); err != nil {
@@ -176,6 +199,21 @@ func Parse(args []string) (*Options, error) {
 
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if session {
+		for _, n := range notForSessions {
+			if set[n] {
+				return nil, fmt.Errorf("a session does not take %s; box session run has -i, -e, -w, --code, --out and --json for each command", map[bool]string{true: "-" + n, false: "--" + n}[len(n) < 3])
+			}
+		}
+		if len(o.Args) > 0 {
+			return nil, errors.New("a session starts without a command; give each one to: box session run SESSION COMMAND")
+		}
+		var err error
+		if idle == "0" || idle == "none" {
+		} else if o.Idle, err = time.ParseDuration(idle); err != nil || o.Idle <= 0 {
+			return nil, fmt.Errorf("--idle: %q is not a duration such as 15m", idle)
+		}
+	}
 	from := defaultPolicy
 	if set["policy"] {
 		from = policyFile
@@ -186,6 +224,9 @@ func Parse(args []string) (*Options, error) {
 	}
 	if !set["container"] {
 		o.Container = pol.Profile == "container" || pol.Profile == "strict"
+	}
+	if session {
+		o.Container = false
 	}
 	if !set["strict"] {
 		o.Strict = pol.Profile == "strict"
@@ -273,7 +314,7 @@ func Parse(args []string) (*Options, error) {
 		}
 		o.Kill[protocol.RuleFull] = o.Strict && o.Kill[protocol.RuleLost]
 	}
-	if o.JSON && pol.Kill == nil {
+	if (o.JSON || session) && pol.Kill == nil {
 		o.Kill[protocol.RuleRate] = false // whoever reads the result is told, and can judge
 	}
 	for _, k := range rules {
@@ -305,7 +346,7 @@ func Parse(args []string) (*Options, error) {
 		return nil, errors.New("--json describes a finished run, so it cannot be combined with -d or -t")
 	}
 	if o.Out != "" {
-		if o.Out, err = parseOut(o.Out); err != nil {
+		if o.Out, err = OutFolder(o.Out); err != nil {
 			return nil, err
 		}
 		o.Work = true
@@ -333,17 +374,9 @@ func Parse(args []string) (*Options, error) {
 		return nil, errors.New("--strict never shares host folders; leave out -v or --strict")
 	}
 	if o.Code != "" {
-		if !strings.Contains(o.Code, "/") {
-			o.Code = "./" + o.Code
+		if o.Code, err = CodeFolder(o.Code); err != nil {
+			return nil, err
 		}
-		f, err := parseFolder(o.Code + ":" + CodeInside)
-		if err != nil {
-			return nil, errors.New(strings.Replace(err.Error(), "-v", "--code", 1))
-		}
-		if st, err := os.Stat(f.Host); err != nil || !st.IsDir() {
-			return nil, fmt.Errorf("--code %q: give the folder that holds the code", o.Code)
-		}
-		o.Code = f.Host
 	}
 	for _, p := range ports {
 		q, err := parsePort(p)
@@ -453,6 +486,8 @@ func size(s string, def int64) (int64, error) {
 // Profile is what the history and lists call this kind of run.
 func (o *Options) Profile() string {
 	switch {
+	case o.Session:
+		return "session"
 	case !o.Container:
 		return "function"
 	case o.Strict:

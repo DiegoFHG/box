@@ -158,7 +158,7 @@ func prunePacked(ctx context.Context, client *containerd.Client) error {
 
 // packParts returns box's own files for inside: the waiting program and the memory library.
 func packParts() (string, error) {
-	path := filepath.Join(packedDirPath, "..", "parts-"+packVersion+"-"+strings.TrimSpace(parts.HelperSum)+"-"+strings.TrimSpace(parts.MemorySum)+"-"+strings.TrimSpace(parts.FreshSum))
+	path := filepath.Join(packedDirPath, "..", "parts-"+packVersion+"-"+strings.TrimSpace(parts.HelperSum)+"-"+strings.TrimSpace(parts.MemorySum)+"-"+strings.TrimSpace(parts.FreshSum)+"-"+keepSum())
 	if erofs.Complete(path) {
 		return path, nil
 	}
@@ -166,6 +166,8 @@ func packParts() (string, error) {
 	tree.Folder("run")
 	tree.Children["start"] = erofs.File(parts.HelperFile, 0o555)
 	tree.Children["memory.so"] = erofs.File(parts.MemoryFile, 0o555)
+	tree.Children["keep.py"] = erofs.File(parts.KeepPython, 0o444)
+	tree.Children["keep.js"] = erofs.File(parts.KeepNode, 0o444)
 	tree.Children["fresh.so"] = erofs.File(parts.FreshFile, 0o555)
 	if err := writeFile(path, func(w io.Writer) error { return erofs.Write(w, tree) }); err != nil {
 		return "", err
@@ -177,6 +179,11 @@ func packParts() (string, error) {
 		}
 	}
 	return path, nil
+}
+
+func keepSum() string {
+	sum := sha256.Sum256(append(parts.KeepPython[:len(parts.KeepPython):len(parts.KeepPython)], parts.KeepNode...))
+	return hex.EncodeToString(sum[:8])
 }
 
 func PackOptions(o *options.Options) (err error) {
@@ -265,6 +272,9 @@ func functionConfig(image containerd.Image, o *options.Options) oci.SpecOpts {
 			return err
 		}
 		args := imageArgs(i, o)
+		if o.Session {
+			args = []string{waiterPath, "session"}
+		}
 		if len(args) == 0 {
 			return errors.New("the image names no program, so give a command after it")
 		}
@@ -277,7 +287,7 @@ func functionConfig(image containerd.Image, o *options.Options) oci.SpecOpts {
 		if o.Code != "" {
 			s.Process.Cwd = options.CodeInside
 		}
-		if o.Work && !o.Held {
+		if o.Work && !o.Held && !o.Session {
 			b, err := json.Marshal(protocol.Command{Args: args, Dir: o.Workdir, Stdin: true, Work: true, Mark: o.Mark})
 			if err != nil {
 				return err

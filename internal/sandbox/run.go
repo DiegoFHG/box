@@ -147,6 +147,21 @@ func Run(o *options.Options) (code int, err error) {
 			return 125, err
 		}
 	}
+	var sess *session
+	if o.Session {
+		if sess, err = newSession(id, o, hist, image); err != nil {
+			return 125, err
+		}
+		defer func() {
+			if ended == "" {
+				ended = "box failed"
+				if err != nil {
+					ended += ": " + err.Error()
+				}
+			}
+			sess.close(ended, why)
+		}()
+	}
 	waiter := "" // the program in a ready sandbox
 	if hold != nil && o.Restore == "" {
 		if waiter, err = parts.HelperPath(); err != nil {
@@ -279,7 +294,9 @@ func Run(o *options.Options) (code int, err error) {
 		create = cio.NewCreator(cio.WithStreams(tty, tty, nil), cio.WithTerminal, cio.WithFIFODir(dir))
 	} else {
 		var in io.Reader
-		if o.Save != "" {
+		if sess != nil {
+			in, stdout = sess.inR, sess.outW
+		} else if o.Save != "" {
 			never := endless{make(chan struct{})}
 			defer close(never.closed)
 			in, stdout = never, os.Stderr
@@ -342,10 +359,19 @@ func Run(o *options.Options) (code int, err error) {
 	sig := make(chan os.Signal, 8)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGWINCH)
 	defer signal.Stop(sig)
+	if sess != nil {
+		sess.peak = peak
+		if o.Restore != "" {
+			hist.Add(protocol.Event{Type: "loaded", Result: "from a saved session"})
+		}
+		if err := sess.serve(ctx); err != nil {
+			return 125, err
+		}
+	}
 	if o.Detached {
 		announce(id)
 	}
-	if o.Restore != "" {
+	if o.Restore != "" && sess == nil {
 		hist.Add(protocol.Event{Type: "loaded", Result: "from a copy saved " + snapshotTime(o.Restore)})
 		if hold != nil {
 			hold.once.Do(func() { close(hold.waiting) })
@@ -428,10 +454,14 @@ func Run(o *options.Options) (code int, err error) {
 	}
 
 	var limit, grace <-chan time.Time
-	if o.Time > 0 {
+	if o.Time > 0 && sess == nil { // a session applies it to each command
 		limit = time.After(o.Time)
 	}
 	reason, asked, exposed := "", false, false
+	var over <-chan string
+	if sess != nil {
+		over = sess.over
+	}
 	var isLoaded <-chan bool
 	if o.Save != "" {
 		isLoaded = whenLoaded(loaded)
@@ -450,6 +480,11 @@ func Run(o *options.Options) (code int, err error) {
 				continue
 			}
 			asked = true
+			if sess != nil {
+				reason, why = "stopped: somebody asked for it", protocol.EndStopped
+				task.Kill(ctx, syscall.SIGKILL)
+				continue
+			}
 			term := s != syscall.SIGINT
 			if s == syscall.SIGTERM {
 				s = stopSignal(ctx, image)
@@ -458,6 +493,9 @@ func Run(o *options.Options) (code int, err error) {
 			if term { // whoever asked box itself to stop should not wait for the program
 				grace = time.After(10 * time.Second)
 			}
+		case text := <-over:
+			reason, why = text, protocol.EndStopped
+			task.Kill(ctx, syscall.SIGKILL)
 		case yes := <-isLoaded:
 			isLoaded = nil
 			if yes {
@@ -556,6 +594,10 @@ func Run(o *options.Options) (code int, err error) {
 					return 125, nil
 				}
 				return 124, nil
+			}
+			if sess != nil && !asked && (st.ExitCode() != 137 || used < o.Memory/10*9) {
+				ended, why = "ended from inside: a program killed the first process of the session", protocol.EndStopped
+				return 0, nil
 			}
 			if st.ExitCode() == 137 && !asked {
 				ended, why = "killed, most likely for passing its memory limit", protocol.EndMemory

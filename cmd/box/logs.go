@@ -37,7 +37,7 @@ func logs(args []string) (int, error) {
 	if os.Geteuid() != 0 {
 		return 125, errors.New("needs root; run it with sudo")
 	}
-	id, err := history.Find(want)
+	id, path, err := history.FindLog(want)
 	if err != nil {
 		return 1, err
 	}
@@ -45,14 +45,14 @@ func logs(args []string) (int, error) {
 	if _, err := unix.IoctlGetTermios(1, unix.TCGETS); err == nil {
 		out = &plainText{w: out}
 	}
-	f, err := os.Open(history.LogPath(id))
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return 1, fmt.Errorf("%s has no saved output; it is saved for background runs (-d), and with --json when it was cut", want)
 	}
 	if err != nil {
 		return 125, err
 	}
-	if old, err := os.Open(history.LogPath(id) + ".1"); err == nil {
+	if old, err := os.Open(path + ".1"); err == nil {
 		io.Copy(out, old)
 		old.Close()
 	}
@@ -64,11 +64,11 @@ func logs(args []string) (int, error) {
 		if !follow || !running {
 			return 0, nil
 		}
-		if now, err := os.Stat(history.LogPath(id)); err == nil {
+		if now, err := os.Stat(path); err == nil {
 			if st, err := f.Stat(); err == nil && !os.SameFile(now, st) { // a new file has begun
 				io.Copy(out, f)
 				f.Close()
-				if f, err = os.Open(history.LogPath(id)); err != nil {
+				if f, err = os.Open(path); err != nil {
 					return 125, err
 				}
 				continue

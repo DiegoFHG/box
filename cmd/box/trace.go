@@ -214,6 +214,16 @@ func describe(id string, e protocol.Event, at time.Duration) string {
 		return line("FULL", fmt.Sprintf("history is full; later %s were not kept", history.Printable(e.Name, false)))
 	case "file":
 		return line("file", fmt.Sprintf("handed back %s, %d bytes", history.Printable(e.Name, true), e.Count))
+	case "command":
+		words := make([]string, len(e.Args))
+		for i, a := range e.Args {
+			words[i] = history.Printable(a, true)
+		}
+		return line("command", e.Name+": "+strings.Join(words, " "))
+	case "result":
+		return line("result", e.Name+": "+history.Printable(e.Result, false))
+	case "saved":
+		return line("saved", history.Printable(e.Result, false))
 	case "loaded":
 		return line("loaded", history.Printable(e.Result, false))
 	case "end":

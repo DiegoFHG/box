@@ -94,7 +94,7 @@ func startWatcher(history, dir string, o *options.Options, n *network.Network, r
 	}
 	defer tell.Close()
 	files := []*os.File{listener, log, reports, tell}
-	conf := protocol.WatchConfig{Kill: o.Kill, Programs: o.Programs, Held: o.Held && o.Restore == "" || o.Work, Loading: o.Save != ""}
+	conf := protocol.WatchConfig{Kill: o.Kill, Programs: o.Programs, Held: o.Held && o.Restore == "" || o.Work && !o.Session, Session: o.Session, Loading: o.Save != ""}
 	if n != nil {
 		fw, err := openFirewallLog(n.LogGroup())
 		if err != nil {

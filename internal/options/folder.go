@@ -102,9 +102,24 @@ func parseFolder(s string) (folder, error) {
 	return f, nil
 }
 
-// parseOut checks the folder for the files that a run hands back. It has to be empty, so that a file from
+// CodeFolder checks the folder given with --code.
+func CodeFolder(s string) (string, error) {
+	if !strings.Contains(s, "/") {
+		s = "./" + s
+	}
+	f, err := parseFolder(s + ":" + CodeInside)
+	if err != nil {
+		return "", errors.New(strings.Replace(err.Error(), "-v", "--code", 1))
+	}
+	if st, err := os.Stat(f.Host); err != nil || !st.IsDir() {
+		return "", fmt.Errorf("--code %q: give the folder that holds the code", s)
+	}
+	return f.Host, nil
+}
+
+// OutFolder checks the folder for the files that a run hands back. It has to be empty, so that a file from
 // the sandbox never takes the place of one that somebody relies on, such as a Makefile or a git hook.
-func parseOut(s string) (string, error) {
+func OutFolder(s string) (string, error) {
 	path := s
 	if !strings.Contains(path, "/") {
 		path = "./" + path

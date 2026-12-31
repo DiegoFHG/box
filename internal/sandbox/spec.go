@@ -137,7 +137,7 @@ func spec(id, dir string, o *options.Options, image containerd.Image, waiter, li
 	if library != "" {
 		opts = append(opts, withMemoryLibrary(library, o.Container))
 	}
-	if o.Snapshot {
+	if o.Snapshot || o.Session {
 		opts = append(opts, withFreshLibrary)
 	}
 	return opts

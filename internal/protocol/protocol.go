@@ -67,6 +67,7 @@ type WatchConfig struct {
 	Kill     map[Rule]bool
 	Programs []string
 	Loading  bool // report when the program first waits for its input
+	Session  bool // the first program is box's own, which runs all others
 	Held     bool // the first program is box's own waiting one, and the next is the user's
 }
 
@@ -98,7 +99,8 @@ const (
 type FileHeader struct {
 	Name string
 	Size int64
-	Run  bool // may be run as a program
+	Run  bool   // may be run as a program
+	Link string `json:",omitempty"` // where it leads; only on the way in
 }
 
 // Ending says why a run ended, for programs that read it.

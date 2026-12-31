@@ -22,6 +22,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/DiegoFHG/box/internal/options"
+	"github.com/DiegoFHG/box/internal/protocol"
 )
 
 const configPath = "/etc/box/mcp.yaml"
@@ -47,7 +48,9 @@ type config struct {
 		Allow []string `yaml:"allow"`
 		Block []string `yaml:"block"`
 	} `yaml:"network"`
-	Runs int `yaml:"runs"` // at the same time
+	Runs     int    `yaml:"runs"`     // at the same time
+	Sessions *int   `yaml:"sessions"` // open at the same time; 0 for none
+	Idle     string `yaml:"idle"`     // after which an unused session ends
 
 	time    time.Duration
 	network string // for people and AIs
@@ -82,6 +85,16 @@ func readConfig(file string) (*config, error) {
 	if c.Runs < 1 || c.Runs > 100 {
 		return nil, fmt.Errorf("%s: runs: use a number from 1 to 100", file)
 	}
+	if c.Sessions == nil {
+		c.Sessions = new(int)
+		*c.Sessions = 4
+	}
+	if *c.Sessions < 0 || *c.Sessions > 100 {
+		return nil, fmt.Errorf("%s: sessions: use a number from 0 to 100", file)
+	}
+	if c.Idle == "" {
+		c.Idle = "15m"
+	}
 	if c.Limits.Time == "" {
 		c.Limits.Time = "30s"
 	}
@@ -93,9 +106,14 @@ func readConfig(file string) (*config, error) {
 			return nil, fmt.Errorf("%s: language %q needs a simple name, an image, a file name and a command to run it with", file, name)
 		}
 		// box itself says what is wrong with the rest, now and not when the AI first runs something.
-		o, err := options.Parse(c.options(l.Image)[1:])
+		o, err := options.Parse(append([]string{"--json", "--container=false"}, c.options(l.Image)...))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+		if s, err := options.ParseSession(c.options("--idle", c.Idle, l.Image)); err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		} else if s.Idle == 0 {
+			return nil, fmt.Errorf("%s: idle cannot be unlimited", file)
 		}
 		if o.Time <= 0 {
 			return nil, fmt.Errorf("%s: limits: time cannot be unlimited", file)
@@ -138,11 +156,14 @@ func readRootFile(file string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, 1<<20))
 }
 
+// keeps tells whether variables of this language stay in a session.
+func (l language) keeps() bool { return len(l.Run) == 1 && protocol.Keepable(l.Run[0]) }
+
 func (c *config) names() []string { return slices.Sorted(maps.Keys(c.Languages)) }
 
-// options are the arguments for box, with the fixed ones first.
+// options are the arguments for box that say what the AI may use.
 func (c *config) options(more ...string) []string {
-	a := []string{"run", "--json", "--container=false", "--time", c.Limits.Time}
+	a := []string{"--time", c.Limits.Time}
 	if c.Limits.Memory != "" {
 		a = append(a, "--memory", c.Limits.Memory)
 	}

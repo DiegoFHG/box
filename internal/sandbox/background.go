@@ -60,13 +60,15 @@ func (l *logFile) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// Detach starts the same command again in the background and waits until its program runs.
-func Detach(o *options.Options, args []string) (int, error) {
+func Detach(o *options.Options, args []string) (int, error) { return detach("background", o, args) }
+
+// detach starts the same command again in the background and waits until its program runs.
+func detach(verb string, o *options.Options, args []string) (int, error) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return 125, err
 	}
-	cmd := exec.Command("/proc/self/exe", append([]string{"background"}, args...)...)
+	cmd := exec.Command("/proc/self/exe", append([]string{verb}, args...)...)
 	cmd.Stderr = os.Stderr
 	cmd.ExtraFiles = []*os.File{w}
 	if len(o.Ports) == 0 { // with ports, box itself passes the traffic on

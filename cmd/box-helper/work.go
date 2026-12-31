@@ -4,8 +4,6 @@
 package main
 
 import (
-	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/DiegoFHG/box/internal/files"
 	"github.com/DiegoFHG/box/internal/protocol"
 )
 
@@ -111,48 +110,6 @@ func sendFiles(w io.Writer, mark string) error {
 	if _, err := io.WriteString(w, mark); err != nil {
 		return err
 	}
-	header := func(h protocol.FileHeader) error {
-		b, err := json.Marshal(h)
-		if err != nil {
-			return err
-		}
-		_, err = w.Write(append(binary.BigEndian.AppendUint32(nil, uint32(len(b))), b...))
-		return err
-	}
-	files, left, skipped := 0, int64(protocol.MaxFileBytes), int64(0)
-	err := filepath.WalkDir(protocol.OutInside, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			skipped++
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		st, err := d.Info()
-		if err != nil || !st.Mode().IsRegular() || files >= protocol.MaxFiles || st.Size() > left {
-			skipped++
-			return nil
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			skipped++
-			return nil
-		}
-		defer f.Close()
-		name, err := filepath.Rel(protocol.OutInside, path)
-		if err != nil {
-			return err
-		}
-		files++
-		left -= st.Size()
-		if err := header(protocol.FileHeader{Name: name, Size: st.Size(), Run: st.Mode()&0o111 != 0}); err != nil {
-			return err
-		}
-		_, err = io.CopyN(w, f, st.Size())
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	return header(protocol.FileHeader{Size: skipped})
+	_, err := files.Send(w, protocol.OutInside, false, nil)
+	return err
 }

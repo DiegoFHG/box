@@ -5,19 +5,22 @@ package protocol
 
 // Result is what --json prints. Everything the program can influence is in stdout, stderr, blocked and files.
 type Result struct {
-	Run      string      `json:"run,omitempty"`
-	Ended    Ending      `json:"ended"`
-	ExitCode *int        `json:"exit_code"` // null if the program did not end by itself
-	Message  string      `json:"message"`
-	Stdout   string      `json:"stdout"`
-	Stderr   string      `json:"stderr"`
-	Cut      *CutOutput  `json:"output_cut,omitempty"`
-	Seconds  float64     `json:"seconds"`
-	MemoryMB int64       `json:"peak_memory_mb,omitempty"`
-	Network  string      `json:"network"`
-	Blocked  []string    `json:"blocked,omitempty"`
-	Warnings []string    `json:"warnings,omitempty"`
-	Files    []SavedFile `json:"files,omitempty"`
+	Session   string      `json:"session,omitempty"`
+	Variables string      `json:"variables,omitempty"`     // with --keep: kept or lost
+	Over      bool        `json:"session_ended,omitempty"` // no more commands can run in it
+	Run       string      `json:"run,omitempty"`
+	Ended     Ending      `json:"ended"`
+	ExitCode  *int        `json:"exit_code"` // null if the program did not end by itself
+	Message   string      `json:"message"`
+	Stdout    string      `json:"stdout"`
+	Stderr    string      `json:"stderr"`
+	Cut       *CutOutput  `json:"output_cut,omitempty"`
+	Seconds   float64     `json:"seconds"`
+	MemoryMB  int64       `json:"peak_memory_mb,omitempty"`
+	Network   string      `json:"network"`
+	Blocked   []string    `json:"blocked,omitempty"`
+	Warnings  []string    `json:"warnings,omitempty"`
+	Files     []SavedFile `json:"files,omitempty"`
 }
 
 type CutOutput struct {

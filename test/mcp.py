@@ -27,11 +27,11 @@ try:
     check("handshake", [a.info["protocolVersion"], a.info["serverInfo"]["name"]], ["2025-11-25", "box"])
     check("discovery", "2026-07-28" in json.dumps(m.ask("server/discover")["result"]))
     ta, tm = a.ask("tools/list")["result"]["tools"], m.ask("tools/list")["result"]["tools"]
-    check("the same two tools", [[t["name"] for t in x] for x in (ta, tm)], [["read_output", "run_code"]] * 2)
-    run = ta[1]
-    check("nothing about limits can be chosen", sorted(run["inputSchema"]["properties"]), ["code", "files", "input", "language", "seconds"])
+    check("the same tools", [[t["name"] for t in x] for x in (ta, tm)], [["end_session", "read_output", "run_code", "start_session"]] * 2)
+    run = ta[2]
+    check("nothing about limits can be chosen", sorted(run["inputSchema"]["properties"]), ["code", "files", "input", "language", "seconds", "session"])
     check("the description says what holds", all(x in run["description"] for x in ("Network: off", "512 MB", "30s", "python:3.13-slim")))
-    check("size of what the AI has to read", len(json.dumps(ta)) < 4500); print("info ", len(json.dumps(ta)), "characters")
+    check("size of what the AI has to read", len(json.dumps(ta)) < 5000); print("info ", len(json.dumps(ta)), "characters")
     check("a run", [x.run("python", "print(6*7)")["stdout"] for x in (a, m)], ["42\n"] * 2)
     check("server is gone when the app is", [a.close(), m.close()], [0, 0])
 
@@ -93,15 +93,35 @@ try:
     check("so does an app that goes away", [a.close(), live()], [0, "0"])
     check("no folders left", list(pathlib.Path("/tmp").glob("box-mcp-*")), [])
 
+    print("-- sessions")
+    a = App("box-mcp"); new = lambda **k: a.call("start_session", **k)
+    t = new(language="python")[0]; s = t["session"]; check("start", t["languages"], ["python", "shell"])
+    a.run("python", "import json\nx = 5\nopen('f','w').write('1')", session=s)
+    r = a.run("python", "print(x, json.dumps(x), open('f').read())", session=s); check("variables and files stay", [r["stdout"], r["variables"], r["session"]], ["5 5 1\n", "kept", s])
+    check("shell sees the files", a.run("shell", "cat f; ls", session=s)["stdout"], "1f\nmain.py\nmain.sh\nout\n")
+    c = new(copy_of=s)[0]["session"]; a.run("python", "x = 9", session=c); check("a copy goes its own way", [a.run("python", "print(x)", session=i)["stdout"] for i in (s, c)], ["5\n", "9\n"])
+    r = a.run("python", "for i in range(99999): print(i)", session=s); check("full output", a.call("read_output", run=r["run"], find="54321")[0], "54322: 54321\n")
+    r = a.run("python", "open('out/a','w').write('hi')", session=s, files=[{"name": "d/x", "content": "y"}]); check("files", [r["files"][0]["text"], a.run("shell", "cat d/x", session=s)["stdout"]], ["hi", "y"])
+    check("another image needs its own", a.call("run_code", language="javascript", code="1", session=s)[2])
+    j = new(language="javascript")[0]["session"]; a.run("javascript", "const q = 1", session=j); check("javascript", a.run("javascript", "const q = 2; console.log(q)", session=j)["stdout"], "2\n")
+    r = a.run("python", "import time; time.sleep(9)", session=s, seconds=1); check("time", [r["ended"], r["variables"]], ["timeout", "kept"])
+    i = a.begin("tools/call", {"name": "run_code", "arguments": {"language": "python", "code": "x = 6\nimport time; time.sleep(25)", "session": s}}); time.sleep(.8); a.send({"method": "notifications/cancelled", "params": {"requestId": i}})
+    check("a cancelled call keeps the session", a.run("python", "print(x)", session=s)["stdout"], "6\n")
+    e = new(language="shell")[0]["session"]; check("no more than four", new(language="shell")[2]); a.call("end_session", session=e); check("end", [a.call("run_code", language="shell", code="1", session=e)[2], a.call("end_session", session=e)[2]], [True, True])
+    other = App("box-mcp"); check("not for another app", [other.call("run_code", language="python", code="1", session=s)[2], other.call("start_session", copy_of=s)[2], other.call("end_session", session=s)[2]], [True] * 3); other.close()
+    r = a.run("python", "import ctypes,time; ctypes.CDLL(None).ptrace(0,0,0,0); time.sleep(2)", session=c); check("rules end it", [r["ended"], r["session_ended"], a.call("run_code", language="python", code="1", session=c)[2]], ["killed_by_rule", True, True])
+    check("refused options", [new()[2], new(language="python", copy_of=s)[2], new(language="python", memory="9g")[2], new(copy_of="../x")[2]], [True] * 4)
+    check("all end with the app", [live() != "0", a.close(), live()], [True, 0, "0"])
+
     print("-- settings")
-    CONF.write_text("languages:\n  small: {image: 'alpine:3.22', file: a.sh, run: [sh, -e], note: tiny}\nlimits: {memory: 200m, time: 3s}\nnetwork: {mode: list, allow: ['good.test-site.com:80']}\nruns: 1\n")
-    a = App("box-mcp"); d = a.ask("tools/list")["result"]["tools"][1]
+    CONF.write_text("languages:\n  small: {image: 'alpine:3.22', file: a.sh, run: [sh, -e], note: tiny}\nsessions: 0\nlimits: {memory: 200m, time: 3s}\nnetwork: {mode: list, allow: ['good.test-site.com:80']}\nruns: 1\n")
+    a = App("box-mcp"); d = a.ask("tools/list")["result"]["tools"]; check("no sessions with sessions: 0", [t["name"] for t in d], ["read_output", "run_code"]); d = d[1]
     check("are what the AI is told", [all(x in d["description"] for x in ("tiny", "200 MB", "3s", "only good.test-site.com:80")), d["inputSchema"]["properties"]["language"]["enum"], d["annotations"]["openWorldHint"]], [True, ["small"], True])
     r = a.run("small", "echo $0; false; echo not"); check("and what holds", [r["stdout"], r["exit_code"], r["network"]], ["a.sh\n", 1, "only good.test-site.com:80"])
     check("time", a.run("small", "sleep 9", seconds=9)["ended"], "timeout"); a.close()
     p = subprocess.run(["box-mcp", "check"], capture_output=True, text=True); check("check", [p.returncode, "alpine:3.22" in p.stdout], [0, True])
     refused("languages: {x: {image: a}}\n", "a language without a command"); refused("limits: {time: '0'}\n", "no time limit"); refused("limts: {}\n", "a misspelt word")
-    refused("network: {mode: internet, allow: ['a.b:1']}\n", "a list with mode internet"); refused("network: {mode: host}\n", "the server's own network"); refused("runs: -1\n", "less than one run")
+    refused("network: {mode: internet, allow: ['a.b:1']}\n", "a list with mode internet"); refused("network: {mode: host}\n", "the server's own network"); refused("runs: -1\n", "less than one run"); refused("idle: '0'\n", "sessions without an end")
     refused("", "unknown options", "--net", "internet"); CONF.chmod(0o666); refused("", "settings that others can change"); CONF.unlink()
 
     print("-- started by a user, with sudo")

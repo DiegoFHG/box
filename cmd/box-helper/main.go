@@ -2,7 +2,8 @@
 // Copyright (C) 2026 DiegoFHG
 
 // Command box-helper is the small program that box carries inside itself. On the server it is the watcher and
-// the guard of a run, each without privileges; inside a ready sandbox it waits for the command.
+// the guard of a run, each without privileges; inside a ready sandbox it waits for the command, and
+// inside a session it runs them.
 package main
 
 import (
@@ -28,6 +29,8 @@ func main() {
 			err = runGuard()
 		case "inside":
 			err = waitInside()
+		case "session":
+			err = runSession()
 		case "now":
 			err = startNow(os.Args[2:])
 		}

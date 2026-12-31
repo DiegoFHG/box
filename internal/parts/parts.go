@@ -32,6 +32,12 @@ var FreshFile []byte
 //go:embed fresh.sum
 var FreshSum string
 
+//go:embed src/keep.py
+var KeepPython []byte
+
+//go:embed src/keep.js
+var KeepNode []byte
+
 const partsDir = "/var/lib/box/helper"
 
 // HelperPath and MemoryPath put these files on disk if they are not there yet. All sandboxes then share

@@ -19,7 +19,6 @@ import (
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
-	"golang.org/x/sys/unix"
 
 	"github.com/DiegoFHG/box/internal/history"
 	"github.com/DiegoFHG/box/internal/options"
@@ -178,47 +177,12 @@ func (h *holder) wanted(o *options.Options) bool {
 
 var errNotUsed = errors.New("not used")
 
-func (h *holder) receive(c *net.UnixConn) error {
+func (h *holder) receive(c *net.UnixConn) (err error) {
 	h.conn = c
-	raw, err := c.SyscallConn()
-	if err != nil {
+	var b []byte
+	if h.files, b, err = receiveOrder(c); err != nil {
 		return err
 	}
-	var cred *unix.Ucred
-	raw.Control(func(fd uintptr) { cred, err = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED) })
-	if err != nil || cred.Uid != 0 {
-		return errors.New("only root may use a ready sandbox")
-	}
-	if _, err := c.Write([]byte{1}); err != nil {
-		return err
-	}
-	c.SetReadDeadline(time.Now().Add(5 * time.Second))
-	size, oob := make([]byte, 4), make([]byte, 128)
-	n, on, _, _, err := c.ReadMsgUnix(size, oob)
-	if err != nil || n != 4 {
-		return errors.Join(errors.New("incomplete request"), err)
-	}
-	m, err := unix.ParseSocketControlMessage(oob[:on])
-	if err != nil || len(m) != 1 {
-		return errors.New("incomplete request")
-	}
-	fds, err := unix.ParseUnixRights(&m[0])
-	if err != nil {
-		return err
-	}
-	for _, fd := range fds {
-		unix.CloseOnExec(fd)
-		h.files = append(h.files, os.NewFile(uintptr(fd), "handed over"))
-	}
-	want := binary.BigEndian.Uint32(size)
-	if len(fds) != 3 || want > maxOrder {
-		return errors.New("bad request")
-	}
-	b := make([]byte, want)
-	if _, err := io.ReadFull(c, b); err != nil {
-		return err
-	}
-	c.SetReadDeadline(time.Time{})
 	return json.Unmarshal(b, &h.order)
 }
 

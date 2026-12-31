@@ -122,6 +122,9 @@ type judge struct {
 }
 
 func (j *judge) event(e protocol.Event) {
+	if j.Session && e.Type == "exec" && e.First {
+		return
+	}
 	if j.Held && e.Type == "exec" {
 		if e.First {
 			return

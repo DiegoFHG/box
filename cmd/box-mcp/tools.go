@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -45,6 +46,7 @@ type file struct {
 }
 
 type call struct {
+	Session  string `json:"session"`
 	Language string `json:"language"`
 	Code     string `json:"code"`
 	Files    []file `json:"files"`
@@ -89,20 +91,30 @@ func (s *server) protocol() *mcp.Server {
 	if s.save != nil {
 		keep += " All of them are also saved for the user, in the folder given as saved_in."
 	}
+	sessions := *s.config.Sessions > 0
+	kept := "Every call starts from nothing: no files, variables or installed packages are kept from earlier calls, so send all that the code needs."
+	if sessions {
+		kept = "Without session, every call starts from nothing: no files, variables or installed packages are kept from earlier calls, so send all that the code needs. With a session from start_session, they are."
+	}
+	input := object{
+		"language": object{"type": "string", "enum": s.config.names()},
+		"code":     object{"type": "string", "description": "The whole program. Print what you want to see."},
+		"files": object{"type": "array", "description": "More files for the current folder, such as data or modules.", "items": object{"type": "object", "additionalProperties": false, "required": []string{"name", "content"}, "properties": object{
+			"name":     object{"type": "string", "description": "For example data/sales.csv"},
+			"content":  object{"type": "string"},
+			"encoding": object{"type": "string", "enum": []string{"text", "base64"}, "description": "text unless you say otherwise"}}}},
+		"input":   object{"type": "string", "description": "What the program reads from standard input"},
+		"seconds": object{"type": "integer", "minimum": 1, "maximum": max(1, int(s.config.time/time.Second)), "description": "A shorter time limit than the usual one"}}
+	if sessions {
+		input["session"] = object{"type": "string", "description": "Run it in this session, from start_session"}
+		s.sessionTools(srv)
+	}
 	srv.AddTool(&mcp.Tool{
 		Name: "run_code",
-		Description: "Run code in an isolated sandbox and get its output. Every call starts from nothing: no files, variables or installed packages are kept from earlier calls, so send all that the code needs.\n" +
+		Description: "Run code in an isolated sandbox and get its output. " + kept + "\n" +
 			s.describe() + "\nThe current folder, /work, is writable and holds the code and your files. To hand files back, write them to /work/out, which exists. " + keep +
 			"\nThe result says why the run ended. Long output is shortened in the middle; read_output shows the rest. These limits are set by the user and cannot be changed from here.",
-		InputSchema: object{"type": "object", "additionalProperties": false, "required": []string{"language", "code"}, "properties": object{
-			"language": object{"type": "string", "enum": s.config.names()},
-			"code":     object{"type": "string", "description": "The whole program. Print what you want to see."},
-			"files": object{"type": "array", "description": "More files for the current folder, such as data or modules.", "items": object{"type": "object", "additionalProperties": false, "required": []string{"name", "content"}, "properties": object{
-				"name":     object{"type": "string", "description": "For example data/sales.csv"},
-				"content":  object{"type": "string"},
-				"encoding": object{"type": "string", "enum": []string{"text", "base64"}, "description": "text unless you say otherwise"}}}},
-			"input":   object{"type": "string", "description": "What the program reads from standard input"},
-			"seconds": object{"type": "integer", "minimum": 1, "maximum": max(1, int(s.config.time/time.Second)), "description": "A shorter time limit than the usual one"}}},
+		InputSchema: object{"type": "object", "additionalProperties": false, "required": []string{"language", "code"}, "properties": input},
 		Annotations: &mcp.ToolAnnotations{Title: "Run code in a sandbox", DestructiveHint: &no, OpenWorldHint: &open},
 	}, handle(s.runCode))
 	srv.AddTool(&mcp.Tool{
@@ -146,6 +158,17 @@ func (s *server) runCode(ctx context.Context, in call) ([]mcp.Content, error) {
 	if strings.TrimSpace(in.Code) == "" {
 		return nil, errors.New("code is empty")
 	}
+	if in.Session != "" {
+		s.mu.Lock()
+		image := s.sessions[in.Session]
+		s.mu.Unlock()
+		if image == "" {
+			return nil, errNoSession
+		}
+		if image != l.Image {
+			return nil, fmt.Errorf("this session is for %s; start another one for %s", strings.Join(s.languagesOf(image), " and "), in.Language)
+		}
+	}
 	limit := s.config.time
 	if in.Seconds < 0 {
 		return nil, errors.New("seconds has to be 1 or more")
@@ -179,14 +202,28 @@ func (s *server) runCode(ctx context.Context, in call) ([]mcp.Content, error) {
 	if err := writeInput(code, l.File, in); err != nil {
 		return nil, err
 	}
-	args := s.config.options("--time", limit.String(), "--code", code, "--out", out, "-i", "--entrypoint", l.Run[0], l.Image)
-	res, err := s.start(ctx, append(append(args, l.Run[1:]...), l.File), in.Input)
+	common := []string{"--json", "--code", code, "--out", out, "-i"}
+	var args []string
+	if in.Session != "" {
+		args = append(append([]string{"session", "run", "--time", limit.String()}, common...), in.Session)
+		if l.keeps() {
+			args = slices.Insert(args, 2, "--keep")
+		}
+		args = append(args, l.Run...)
+	} else {
+		args = append(append([]string{"run", "--container=false"}, common...), s.config.options("--time", limit.String(), "--entrypoint", l.Run[0], l.Image)...)
+		args = append(args, l.Run[1:]...)
+	}
+	res, err := s.start(ctx, append(args, l.File), in.Input)
 	if err != nil {
 		return nil, err
 	}
 	if res.Run != "" {
 		s.mu.Lock()
 		s.runs[res.Run] = true
+		if res.Over {
+			delete(s.sessions, in.Session)
+		}
 		s.mu.Unlock()
 	}
 	return s.show(res, out)

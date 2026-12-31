@@ -60,7 +60,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	s := &server{box: filepath.Join(filepath.Dir(self), "box"), runs: map[string]bool{}}
+	s := &server{box: filepath.Join(filepath.Dir(self), "box"), runs: map[string]bool{}, sessions: map[string]string{}}
 	if _, err := os.Stat(s.box); err != nil {
 		return fmt.Errorf("box has to be next to box-mcp: %w", err)
 	}
@@ -83,6 +83,7 @@ func run(args []string) error {
 	err = s.protocol().Run(ctx, &mcp.StdioTransport{})
 	stop() // the app is gone, so its runs end too
 	s.busy.Wait()
+	s.endSessions()
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		return nil
 	}
@@ -97,8 +98,9 @@ type server struct {
 	ctx    context.Context
 	busy   sync.WaitGroup
 
-	mu   sync.Mutex
-	runs map[string]bool // those of this app, whose output it may read
+	mu       sync.Mutex
+	runs     map[string]bool   // those of this app, whose output it may read
+	sessions map[string]string // its open sessions, and the image of each; empty while one starts
 }
 
 func (s *server) check() error {
@@ -111,7 +113,7 @@ func (s *server) check() error {
 			continue
 		}
 		done = append(done, image)
-		cmd := exec.Command(s.box, s.config.options("--time", "60s", image, "true")...)
+		cmd := exec.Command(s.box, append([]string{"run", "--container=false"}, s.config.options("--time", "60s", image, "true")...)...)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("%s does not run: %w\n%s", image, err, strings.TrimSpace(string(out)))
 		}

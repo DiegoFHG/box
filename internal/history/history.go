@@ -147,6 +147,10 @@ func Prune() error {
 			}
 			os.Remove(LogPath(r.ID))
 			os.Remove(LogPath(r.ID) + ".1")
+			more, _ := filepath.Glob(filepath.Join(LogDir, r.ID+"-*")) // of the commands of a session
+			for _, p := range more {
+				os.Remove(p)
+			}
 		}
 	}
 	return err

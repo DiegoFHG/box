@@ -6,16 +6,14 @@ package sandbox
 import (
 	"bytes"
 	"crypto/rand"
-	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"syscall"
 
+	"github.com/DiegoFHG/box/internal/files"
 	"github.com/DiegoFHG/box/internal/history"
 	"github.com/DiegoFHG/box/internal/protocol"
 )
@@ -68,11 +66,7 @@ func (c *collector) Write(b []byte) (int, error) {
 		}
 		r, w := io.Pipe()
 		c.files = w
-		go func() {
-			defer close(c.done)
-			c.err = c.save(r)
-			io.Copy(io.Discard, r)
-		}()
+		go c.read(r)
 		if _, err := w.Write(all[i+len(c.mark):]); err != nil {
 			return 0, err
 		}
@@ -92,37 +86,25 @@ func (c *collector) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-func (c *collector) save(r io.Reader) error {
-	space := int64(protocol.MaxFileBytes)
-	for {
-		var size [4]byte
-		if _, err := io.ReadFull(r, size[:]); err != nil {
-			return errors.New("the list of files broke off")
+// read takes the stream of files, and then whatever else comes until its end.
+func (c *collector) read(r io.Reader) {
+	defer close(c.done)
+	c.err = c.save(r)
+	io.Copy(io.Discard, r)
+}
+
+func (c *collector) save(r io.Reader) (err error) {
+	c.left, err = files.Receive(r, func(h protocol.FileHeader, from io.Reader) error {
+		if h.Link != "" {
+			return errors.New("only ordinary files can be handed back")
 		}
-		n := binary.BigEndian.Uint32(size[:])
-		if n > 64<<10 {
-			return errors.New("the list of files is damaged")
-		}
-		b := make([]byte, n)
-		if _, err := io.ReadFull(r, b); err != nil {
-			return errors.New("the list of files broke off")
-		}
-		var h protocol.FileHeader
-		if err := json.Unmarshal(b, &h); err != nil {
-			return errors.New("the list of files is damaged")
-		}
-		if h.Name == "" {
-			c.left += max(0, h.Size)
-			return nil
-		}
-		if space -= h.Size; h.Size < 0 || space < 0 || len(c.saved) >= protocol.MaxFiles || !filepath.IsLocal(h.Name) || filepath.Clean(h.Name) != h.Name || h.Name == "." {
-			return errors.New("the list of files is damaged")
-		}
-		if err := c.file(h, r); err != nil {
+		if err := c.file(h, from); err != nil {
 			return err
 		}
 		c.saved = append(c.saved, h)
-	}
+		return nil
+	})
+	return err
 }
 
 func (c *collector) file(h protocol.FileHeader, r io.Reader) error {

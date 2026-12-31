@@ -25,6 +25,7 @@ const usage = `box runs container images in a gVisor sandbox. Nothing is reachab
   box ready [-n N] [options] IMAGE
                   keep N sandboxes started, so that box run with the same options
                   begins at once. Without IMAGE, list them. --stop ends them all
+  box session ...       a sandbox that stays, for one command after another; see below
   box trace [RUN] what a run did: programs, network, lookups. Follows it while it
                   runs. Without RUN, the latest one. -l lists runs, --json for scripts
   box check       show whether this server has what box needs
@@ -32,6 +33,17 @@ const usage = `box runs container images in a gVisor sandbox. Nothing is reachab
 
 A run is a function unless you say --container: it works from read-only copies, sees no file
 of this server, is nobody, writes only to /tmp, and gets 512 MB, 1 CPU and 10 seconds.
+
+A session keeps its files between commands, and its variables with --keep:
+  box session start [--idle 15m] [options] IMAGE    --time is for each command
+  box session run [--json] [--keep] [--code FOLDER] [--out FOLDER] [--time DURATION]
+                  [-i] [-e NAME=VALUE] [-w DIR] SESSION COMMAND...
+                  starts in /work, where --code puts its files. --keep runs a Python or Node.js
+                  file in an interpreter that stays
+  box session copy [--name NAME] SESSION            start another one from its state now
+  box session save SESSION NAME, box session start --from NAME, box session saved,
+  box session forget NAME                           the same with a copy on disk
+  box session stop SESSION
 
 Options for run:
   --code FOLDER             copy this folder to /code and start there
@@ -98,6 +110,18 @@ func main() {
 		unix.CloseOnExec(sandbox.ReadyFD)
 		var o *options.Options
 		if o, err = options.Parse(os.Args[2:]); err == nil {
+			code, err = sandbox.Run(o)
+		}
+	case "session":
+		if len(os.Args) > 2 && os.Args[2] == "stop" {
+			code, err = stop(os.Args[3:])
+		} else {
+			code, err = sandbox.Session(os.Args[2:])
+		}
+	case "session-background": // started by box session start
+		unix.CloseOnExec(sandbox.ReadyFD)
+		var o *options.Options
+		if o, err = sandbox.SessionOptions(os.Args[2:]); err == nil {
 			code, err = sandbox.Run(o)
 		}
 	case "hold": // started by ready

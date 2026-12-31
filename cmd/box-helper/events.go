@@ -183,7 +183,7 @@ func decode(kind uint16, b []byte) (e protocol.Event, ok bool, err error) {
 			e.Count = uint64(uint32(v))
 		case kind == msgConnect && n == 6:
 			a, isIP := sockaddr(b)
-			if !isIP || a.Addr().IsLoopback() {
+			if !isIP || a.Addr().IsLoopback() || a.Addr().IsUnspecified() {
 				ok = false // stays inside the sandbox
 			}
 			e.Addr = a.String()

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -77,7 +78,34 @@ func Find(want string) (string, error) {
 			return r.ID, nil
 		}
 	}
+	if session, _, ok := cutCommand(want); ok {
+		return Find(session)
+	}
 	return "", fmt.Errorf("no run %q; see: box trace -l", want)
+}
+
+var commandNumber = regexp.MustCompile(`^(.+)-([1-9][0-9]*)$`)
+
+// cutCommand splits the number of a command in a session, such as 3f0c12ab44de-2.
+func cutCommand(s string) (session, n string, ok bool) {
+	m := commandNumber.FindStringSubmatch(s)
+	if m == nil {
+		return s, "", false
+	}
+	return m[1], m[2], true
+}
+
+// FindLog finds the saved output of a run, or of one command in a session.
+func FindLog(want string) (id, path string, err error) {
+	if id, err = Find(want); err != nil {
+		return "", "", err
+	}
+	if session, n, ok := cutCommand(want); ok {
+		if of, err := Find(session); err == nil && of == id {
+			return id, LogPath(id + "-" + n), nil
+		}
+	}
+	return id, LogPath(id), nil
 }
 
 type pastRun struct {
