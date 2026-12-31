@@ -29,34 +29,6 @@ const (
 	maxListed = 50 // blocked places
 )
 
-// result is what --json prints. Everything the program can influence is in stdout, stderr, blocked and files.
-type result struct {
-	Run      string          `json:"run,omitempty"`
-	Ended    protocol.Ending `json:"ended"`
-	ExitCode *int            `json:"exit_code"` // null if the program did not end by itself
-	Message  string          `json:"message"`
-	Stdout   string          `json:"stdout"`
-	Stderr   string          `json:"stderr"`
-	Cut      *cutOutput      `json:"output_cut,omitempty"`
-	Seconds  float64         `json:"seconds"`
-	MemoryMB int64           `json:"peak_memory_mb,omitempty"`
-	Network  string          `json:"network"`
-	Blocked  []string        `json:"blocked,omitempty"`
-	Warnings []string        `json:"warnings,omitempty"`
-	Files    []savedFile     `json:"files,omitempty"`
-}
-
-type cutOutput struct {
-	Stdout int64  `json:"stdout_bytes"`
-	Stderr int64  `json:"stderr_bytes"`
-	See    string `json:"see,omitempty"`
-}
-
-type savedFile struct {
-	Name string `json:"name"`
-	Size uint64 `json:"bytes"`
-}
-
 // RunAny uses a ready sandbox if there is one, and otherwise starts its own.
 func RunAny(o *options.Options) (int, error) {
 	if err := PackOptions(o); err != nil {
@@ -95,7 +67,7 @@ func RunJSON(o *options.Options) (int, error) {
 	}
 	reading.Wait()
 
-	res := &result{Ended: protocol.EndBox, Network: o.Net}
+	res := &protocol.Result{Ended: protocol.EndBox, Network: o.Net}
 	if o.Net == "list" {
 		var names []string
 		for _, d := range o.Allow {
@@ -104,7 +76,7 @@ func RunJSON(o *options.Options) (int, error) {
 		res.Network = "only " + strings.Join(names, ", ")
 	}
 	if o.ID != "" {
-		if herr := res.read(o.ID, &took); herr != nil && err == nil {
+		if herr := readResult(res, o.ID, &took); herr != nil && err == nil {
 			err = herr
 		}
 	}
@@ -118,15 +90,15 @@ func RunJSON(o *options.Options) (int, error) {
 	see := full.keep(res.Run)
 	res.Stdout, res.Stderr = parts[0].text(see), parts[1].text(see)
 	if parts[0].cut() || parts[1].cut() {
-		res.Cut = &cutOutput{parts[0].total, parts[1].total, see}
+		res.Cut = &protocol.CutOutput{Stdout: parts[0].total, Stderr: parts[1].total, See: see}
 	}
 	e := json.NewEncoder(os.Stdout)
 	e.SetEscapeHTML(false)
 	return code, e.Encode(res)
 }
 
-// read takes from the history what the run did.
-func (res *result) read(id string, took *time.Duration) error {
+// readResult takes from the history what the run did.
+func readResult(res *protocol.Result, id string, took *time.Duration) error {
 	f, err := os.Open(history.Path(id))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil // it never got that far
@@ -168,7 +140,7 @@ func (res *result) read(id string, took *time.Duration) error {
 		case "alert":
 			note(&res.Warnings, e.Result)
 		case "file":
-			res.Files = append(res.Files, savedFile{e.Name, e.Count})
+			res.Files = append(res.Files, protocol.SavedFile{Name: e.Name, Size: e.Count})
 		case "end":
 			if e.Why != "" {
 				res.Ended = e.Why

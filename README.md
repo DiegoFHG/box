@@ -9,7 +9,7 @@ Runs untrusted code inside gVisor, quickly and closed off from the server. No vi
 - containerd 2.x running at `/run/containerd/containerd.sock` (or set `BOX_CONTAINERD`)
 - gVisor release 20261130 or later, with `runsc` in `/opt/box/gvisor` (or set `BOX_GVISOR_DIR`)
 
-Build with `./build.sh`, which installs `/usr/local/bin/box`, then run `box check`. box carries a small helper program inside itself and puts it in `/var/lib/box/helper`.
+Build with `./build.sh`, which installs `/usr/local/bin/box` and `/usr/local/bin/box-mcp`, then run `box check`. box carries a small helper program inside itself and puts it in `/var/lib/box/helper`.
 
 ## Functions
     box run --code ./my-function python:3.13-slim python3 app.py
@@ -52,6 +52,39 @@ Build with `./build.sh`, which installs `/usr/local/bin/box`, then run `box chec
 - Treat the files as untrusted.
 
 For faster starts, give `box ready` the same options, except `--out`: `box ready -n 3 --json --work --code ./my-code python:3.13-slim`. `--work` and `--out` cannot be combined with `--snapshot`.
+
+## For AI apps
+
+`box-mcp` lets AI apps such as Claude Code run code in box by themselves. It speaks the Model Context Protocol (MCP), which many AI apps support, in its newest version and the older ones. The app starts it on this same machine and talks to it directly, so there is no port and no service.
+
+The AI chooses the code, and nothing else. The images, limits and network come from a file that only root can change, and box-mcp refuses to start if somebody else could. The tools have no option for them.
+
+    sudo box-mcp check                                              # shows what an AI may do, and prepares the images
+    sudo visudo -f /etc/sudoers.d/box-mcp                           # lets the app start it without a password:
+        YOU ALL=(root) NOPASSWD: /usr/local/bin/box-mcp ""
+    claude mcp add --transport stdio box -- sudo -n /usr/local/bin/box-mcp
+
+The `""` matters: it means "without any options". Other apps want the same command in their own settings, usually as `"command": "sudo", "args": ["-n", "/usr/local/bin/box-mcp"]`.
+
+The AI gets two tools. `run_code` takes a language, the code, and if needed more files, input and a shorter time limit. It returns the result described above, with small text files and images from `out` inside it. `read_output` reads or searches output that was too long to show, only of runs from the same app. Every run starts from nothing, and ends if the app cancels it or closes.
+
+Without a settings file there are Python, JavaScript and shell, with the network off, 512 MB, 1 CPU and 30 seconds. To change that, write `/etc/box/mcp.yaml`:
+
+```yaml
+languages:            # replaces the three above
+  python:
+    image: my-python-with-pandas:1
+    file: main.py     # the name that the code gets
+    run: [python3]    # the command before that name
+    note: has pandas and matplotlib      # tells the AI what it can use
+limits: {memory: 1g, cpus: 2, pids: 100, time: 60s}
+network: {mode: list, allow: ["api.github.com:443"]}    # or mode: internet, or off
+runs: 4               # at the same time
+```
+
+`/etc/box/policy.yaml` holds here too. To keep the files that runs hand back, start it with `--save FOLDER` and put that in the sudo rule as well. They are written with your rights and not root's, in a new folder for each run.
+
+What a program prints can hold text meant to mislead the AI, for example if the code read a web page. box limits what the code can do, not what the AI does afterwards with its other tools.
 
 ## Ordinary containers
     box run --container alpine:3.22 echo hello
@@ -238,6 +271,7 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
 | Folder | What it holds |
 |---|---|
 | `cmd/box` | the commands: `run`, `ps`, `logs`, `stop`, `trace` and the rest |
+| `cmd/box-mcp` | the server for AI apps |
 | `cmd/box-helper` | the small program box carries inside itself: watcher, guard and the waiting part of ready sandboxes |
 | `internal/sandbox` | starting, saving, watching and ending sandboxes |
 | `internal/network` | links, firewall, name lookups and joined networks |
@@ -253,6 +287,7 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
     go build -o /tmp/fakedns ./test/tools/fakedns && ./test/attack.sh   # escape attempts, about 40 s
     ./test/function.sh                                            # functions, about 40 s, also needs fakedns, gcc and erofs-utils
     ./test/json.sh                                                # results, writable folder, files handed back, 600 starts, about 60 s, also needs fakedns
+    ./test/mcp.py                                                 # the server for AI apps, about 60 s, also needs fakedns, Python and sudo
     ./test/snapshot.sh                                            # saved functions, about 60 s, also needs fakedns
     ./test/trace.sh                                               # histories, about 40 s
     ./test/ready.sh                                               # ready sandboxes, about 25 s

@@ -14,13 +14,13 @@ add() { # name, folder: texts that are the same are kept once
 	done
 }
 add "Go $(go env GOVERSION)" "$(go env GOROOT)"
-for m in $({ go version -m /tmp/box-notices; go version -m internal/parts/helper.bin; } | awk '$1=="dep"{print $2"@"$3}' | sort -u); do
+for m in $({ go version -m /tmp/box-notices; go version -m /tmp/box-notices-mcp; go version -m internal/parts/helper.bin; } | awk '$1=="dep"{print $2"@"$3}' | sort -u); do
 	add "$m" "$(go list -m -f '{{.Dir}}' "$m")"
 done
 {
 	echo "# Third-party notices"
 	echo
-	echo "The built box program contains these libraries, each under its own license. gVisor and containerd's server are separate programs and not part of box."
+	echo "The built programs, box and box-mcp, contain these libraries, each under its own license. gVisor and containerd's server are separate programs and not part of box."
 	for u in $(grep -c '' "$T"/*.used | sort -t: -k2,2nr -k1,1 | cut -d: -f1); do
 		printf '\n## Used by\n'
 		cat "$u"
@@ -29,4 +29,4 @@ done
 		printf '\n~~~\n'
 	done
 } >THIRD_PARTY_NOTICES.md
-rm -r "${T:?}" /tmp/box-notices
+rm -r "${T:?}" /tmp/box-notices /tmp/box-notices-mcp

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds box: ./build.sh [FILE], by default /usr/local/bin/box. The helper comes first, because box contains it.
+# Builds box and box-mcp: ./build.sh [FILE], by default /usr/local/bin/box. box-mcp goes next to it, as FILE-mcp. The helper comes first, because box contains it.
 # Always without cgo: the helper changes the privileges of all its threads, which Go only does without it.
 set -e
 cd "$(dirname "$0")"
@@ -17,3 +17,4 @@ for part in helper memory fresh; do
 	sha256sum <$parts/$part.bin | cut -c1-16 >$parts/$part.sum
 done
 go build -trimpath -ldflags='-s -w' -o "${1:-/usr/local/bin/box}" ./cmd/box
+go build -trimpath -ldflags='-s -w' -o "${1:-/usr/local/bin/box}-mcp" ./cmd/box-mcp
