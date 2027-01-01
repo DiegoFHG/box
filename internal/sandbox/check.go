@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/DiegoFHG/box/internal/network"
+	"github.com/DiegoFHG/box/internal/setup"
 	"github.com/DiegoFHG/box/internal/state"
 )
 
@@ -29,19 +30,23 @@ func fileVersion(path string) (string, error) {
 	return fmt.Sprintf("%d:%d:%d:%d.%d", st.Dev, st.Ino, st.Size, st.Ctim.Sec, st.Ctim.Nsec), nil
 }
 
-// gvisorDir is where gVisor is installed.
+// gvisorDir is where gVisor is installed. It follows the link that box setup makes, so that a run
+// keeps its version of gVisor when that link changes.
 func gvisorDir() string {
 	if d := os.Getenv("BOX_GVISOR_DIR"); d != "" {
 		return d
 	}
-	return "/opt/box/gvisor"
+	if d, err := filepath.EvalSymlinks(setup.GVisorDir); err == nil {
+		return d
+	}
+	return setup.GVisorDir
 }
 
 func socket() string {
 	if s := os.Getenv("BOX_CONTAINERD"); s != "" {
 		return s
 	}
-	return "/run/containerd/containerd.sock"
+	return setup.Socket()
 }
 
 func gvisorVersion() error {
@@ -96,5 +101,8 @@ func Check() (int, error) {
 	}
 	report("containerd", err)
 	report("iptables", network.Iptables("-S", "FORWARD"))
+	if failed != 0 {
+		fmt.Println("sudo box setup installs what is missing")
+	}
 	return failed, nil
 }

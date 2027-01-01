@@ -15,7 +15,11 @@ import (
 	"github.com/DiegoFHG/box/internal/options"
 	"github.com/DiegoFHG/box/internal/sandbox"
 	"github.com/DiegoFHG/box/internal/secrets"
+	"github.com/DiegoFHG/box/internal/setup"
 )
+
+// version is filled in by build.sh.
+var version = "unknown"
 
 const usage = `box runs container images in a gVisor sandbox. Nothing is reachable unless you allow it.
 
@@ -33,6 +37,8 @@ const usage = `box runs container images in a gVisor sandbox. Nothing is reachab
   box session ...       a sandbox that stays, for one command after another; see below
   box trace [RUN] what a run did: programs, network, lookups. Follows it while it
                   runs. Without RUN, the latest one. -l lists runs, --json for scripts
+  box setup       install or update what box needs: gVisor, and containerd if there is none
+  box version     which version of box this is
   box check       show whether this server has what box needs
   box clean       remove anything left behind by interrupted runs
 
@@ -176,6 +182,13 @@ func main() {
 		code, err = stop(os.Args[2:])
 	case "trace":
 		code, err = trace(os.Args[2:])
+	case "setup":
+		if err = setup.Run(os.Args[2:]); err == nil {
+			code, err = sandbox.Check()
+		}
+	case "version", "--version":
+		fmt.Println("box", version)
+		return
 	case "check":
 		code, err = sandbox.Check()
 	case "clean":

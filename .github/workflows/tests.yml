@@ -54,4 +54,4 @@ jobs:
         run: sudo env "PATH=$PATH" test/${{ matrix.suite }}
       - name: Show containerd's log
         if: failure()
-        run: sudo tail -n 50 /var/log/containerd-test.log
+        run: sudo journalctl -u box-containerd --no-pager -n 50
