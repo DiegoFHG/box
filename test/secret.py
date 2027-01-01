@@ -241,8 +241,9 @@ def size(path):
 print(pieces('/one', False)[0], size('/one'), pieces('/two', True)[0], size('/two'), pieces('/three', False, True)[0], size('/three')[0])"""
 
 def libs():
+    FOR = ["--python-version", PY.split(":")[1].split("-")[0], "--only-binary", ":all:", "--platform", "manylinux_2_28_x86_64", "--platform", "manylinux2014_x86_64"]  # for the sandbox's Python, not this one
     d = pathlib.Path(os.environ.get("LIBS", W / "libs")); env = {k: v for k, v in os.environ.items() if k != "SSL_CERT_FILE"} | ({"SSL_CERT_FILE": CA} if CA else {})
-    if d.exists() or not subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--target", d, "boto3", "google-cloud-storage", "pyjwt", "cryptography"], env=env, stderr=subprocess.DEVNULL).returncode: return d
+    if d.exists() or not subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--target", d, *FOR, "boto3", "google-cloud-storage", "pyjwt", "cryptography"], env=env, stderr=subprocess.DEVNULL).returncode: return d
     print("skip  libraries: cannot install them")
 
 def amazon():

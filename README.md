@@ -21,7 +21,7 @@ Build with `./build.sh`, which installs `/usr/local/bin/box` and `/usr/local/bin
 - The image and the code are packed into read-only files that only gVisor reads. No process on the server opens files for the sandbox, and none of the server's folders is visible.
 - The first run of an image prepares it, which takes a few seconds and as much disk space as the unpacked image (`/var/lib/box/packed`). It is removed when an image is prepared after the original was deleted from containerd. Copies of code are kept for a day in `/var/lib/box/code`.
 - A function runs as nobody, without privileges (and so does gVisor itself on the server), and writes only to `/tmp` (256 MB, in memory), and to `/work` if you ask for it. It gets 512 MB, 1 CPU, 256 processes and 10 seconds. With `-t` there is no time limit.
-- If gVisor itself asks Linux for something it never should, Linux stops it at once. box reports that as `killed by rule gvisor`. It is a sign of an attack on gVisor, or of a bug in it.
+- If gVisor itself asks Linux for something it never should, Linux stops it at once. box reports that as `killed by rule gvisor`. It is a sign of an attack on gVisor, or of a bug in it. Linux never saves the sandbox's memory when that happens, also on servers that collect crash dumps.
 
 ## Results for programs and AIs
     mkdir results
