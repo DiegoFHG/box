@@ -1,0 +1,57 @@
+# Runs every test suite on every change. The suites cannot share a machine, so each gets its own.
+name: Tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  suite:
+    # A change pushed to this repository already ran by its push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - attack.sh
+          - function.sh
+          - json.sh
+          - mcp.py
+          - session.py
+          - secret.py
+          - build.py
+          - snapshot.sh
+          - trace.sh
+          - ready.sh
+          - memory.sh
+          - kill.sh
+          - daily.sh
+          - join.sh
+          - firewall.sh
+          - images.sh --container
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Remove Docker's containerd and firewall rules
+        run: |
+          sudo systemctl stop docker.socket docker containerd
+          sudo iptables -P FORWARD ACCEPT
+          sudo iptables -F && sudo iptables -X && sudo iptables -t nat -F && sudo iptables -t nat -X
+      - name: Install containerd, gVisor and box
+        run: sudo env "PATH=$PATH" test/setup.sh
+      - name: Run the tests
+        run: sudo env "PATH=$PATH" test/${{ matrix.suite }}
+      - name: Show containerd's log
+        if: failure()
+        run: sudo tail -n 50 /var/log/containerd-test.log

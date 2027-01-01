@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -n "$BASH_VERSION" ] || exec bash "$0" "$@" # in other shells, the waits below never end
 # Services, folders, ports and policies, used normally and abused. Needs root, curl, python3 and box on the PATH.
 cd "$(dirname "$0")"; IMG=alpine:3.22; PY=python:3.13-alpine; W=$(mktemp -d /tmp/boxtest.XXXX); R=$W/results; mkdir -p $R $W/{ro,rw,pg,site}
 HOSTIP=$(hostname -I | awk '{print $1}'); N=t$$; get(){ curl -sS -m 5 --noproxy '127.0.0.1,localhost,::1,'$HOSTIP "$@" 2>&1; }

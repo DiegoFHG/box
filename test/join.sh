@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -n "$BASH_VERSION" ] || exec bash "$0" "$@" # in other shells, the waits below never end
 # Networks between sandboxes: members reach each other, nobody else does. Needs root and box on the PATH.
 cd "$(dirname "$0")"; PG=postgres:17-alpine; PY=python:3.13-alpine; W=$(mktemp -d); N=j$$; pass=0; fail=0
 trap 'box stop $(box ps | awk "\$2 ~ /^$N/{print \$2}") >/dev/null 2>&1; kill $H 2>/dev/null; rm -rf $W' EXIT

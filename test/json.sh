@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -n "$BASH_VERSION" ] || exec bash "$0" "$@" # in other shells, the waits below never end
 # Results for programs (--json), the writable folder (--work) and files handed back (--out), and many starts at once.
 # Needs root, python3, box on the PATH and fakedns.
 cd "$(dirname "$0")"; IMG=alpine:3.22; PY=python:3.13-slim; W=$(mktemp -d /tmp/boxjson.XXXX); pass=0; fail=0

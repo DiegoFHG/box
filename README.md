@@ -405,6 +405,8 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
     ./test/firewall.sh                                            # clears the firewall under running sandboxes, about 25 s
     ./test/images.sh ""; ./test/images.sh --container             # six popular images
 
+GitHub runs these on every change, each on a machine of its own (`.github/workflows/tests.yml`). On a fresh Ubuntu machine, `test/setup.sh` installs everything they need, fakedns included. Run them one after the other: several look at, or change, things that the whole machine shares. nginx and PostgreSQL are expected to fail in `./test/images.sh ""`, because their images do not run as functions.
+
 `attack.sh` needs outgoing access to 1.1.1.1 on port 80.
 
 ## License

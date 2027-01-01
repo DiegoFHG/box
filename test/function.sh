@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -n "$BASH_VERSION" ] || exec bash "$0" "$@" # in other shells, the waits below never end
 # Functions, the default kind of run: no server files, code from a copy. Needs root, gcc and box on the PATH, and fakedns.
 cd "$(dirname "$0")"; IMG=alpine:3.22; PY=python:3.13-slim; W=$(mktemp -d /tmp/boxfn.XXXX); pass=0; fail=0; S=/var/lib/box
 [ "$(box ready | cut -c1-10)" = "none ready" ] || { echo "there are ready sandboxes already; not touching them"; exit 2; }

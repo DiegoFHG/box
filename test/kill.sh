@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -n "$BASH_VERSION" ] || exec bash "$0" "$@" # in other shells, the waits below never end
 # Misbehaving programs must be stopped and normal ones must not. Needs root, gcc, and box on the PATH.
 cd "$(dirname "$0")"; IMG=alpine:3.22; W=$(mktemp -d); trap 'rm -rf "$W"' EXIT; pass=0; fail=0
 gcc -O2 -static -o "$W/act" tools/act.c || exit 1; box run --container $IMG true || exit 1

@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -n "$BASH_VERSION" ] || exec bash "$0" "$@" # in other shells, the waits below never end
 # Removes firewall rules under running sandboxes. Needs root and box on the PATH.
 # Clears the filter table for a moment, so it refuses to run on a server that has rules of its own.
 PY=python:3.13-alpine; IMG=alpine:3.22; W=$(mktemp -d); N=f$$; pass=0; fail=0

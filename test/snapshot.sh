@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -n "$BASH_VERSION" ] || exec bash "$0" "$@" # in other shells, the waits below never end
 # Functions that start from a saved copy. Needs root and box on the PATH, and fakedns.
 cd "$(dirname "$0")"; PY=python:3.13-slim; W=$(mktemp -d /tmp/boxsnap.XXXX); pass=0; fail=0; S=/var/lib/box/snapshots
 [ "$(box ready | cut -c1-10)" = "none ready" ] || { echo "there are ready sandboxes already; not touching them"; exit 2; }

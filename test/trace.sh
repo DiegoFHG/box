@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -n "$BASH_VERSION" ] || exec bash "$0" "$@" # in other shells, the waits below never end
 # Checks what box records, and that the record survives. Needs root and box on the PATH.
 IMG=alpine:3.22; H=/var/lib/box/history; pass=0; fail=0; W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 ok(){ pass=$((pass+1)); echo "pass  $1"; }; no(){ fail=$((fail+1)); echo "FAIL  $1 -- $2"; }

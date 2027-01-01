@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -n "$BASH_VERSION" ] || exec bash "$0" "$@" # in other shells, the waits below never end
 # box's memory library must not break or bloat programs in Alpine images. Needs root and box on the PATH.
 cd "$(dirname "$0")"; W=$(mktemp -d); trap 'rm -rf "$W"' EXIT; pass=0; fail=0
 ok(){ pass=$((pass+1)); echo "pass  $1"; }; no(){ fail=$((fail+1)); echo "FAIL  $1 -- $2"; }

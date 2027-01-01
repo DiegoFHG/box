@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -n "$BASH_VERSION" ] || exec bash "$0" "$@" # in other shells, the waits below never end
 # Runs six popular images at once: ./images.sh "" for functions, --container, or "--container --strict".
 one(){ p=$1; n=$2; shift 2; o=$(timeout 100 box run $p "$@" 2>&1); c=$?; case "$o" in *WORKS*) r=works;; *) r=fails;; esac
  printf '%-10s %-9s %s%s\n' "$n" "${p:-function}" $r "$([ $r = fails ] && echo "  exit $c: $(echo "$o" | grep -v '^$' | tail -1 | cut -c1-150)")"; }
@@ -12,4 +13,4 @@ one "$p" python $t python:3.13-alpine python3 -c 'import sqlite3,ssl,subprocess;
 one "$p" node $t node:22-alpine node -e 'require("http").createServer((q,r)=>r.end("WORKS")).listen(8080,()=>fetch("http://127.0.0.1:8080").then(r=>r.text()).then(t=>{console.log(t);process.exit()}))' &
 one "$p" "go build" $t -e HOME=/tmp -e GOCACHE=/tmp/c golang:1.25-alpine sh -c 'mkdir /tmp/m && cd /tmp/m && printf "package main\nfunc main(){println(\"WORKS\")}" > main.go && go mod init m 2>/dev/null; go build -o /tmp/m/x . && /tmp/m/x' &
 wait; }
-suite "$1"
+r=$(suite "$1"); echo "$r"; case "$r" in *" fails "*) exit 1;; esac

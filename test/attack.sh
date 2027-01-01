@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -n "$BASH_VERSION" ] || exec bash "$0" "$@" # in other shells, the waits below never end
 # Tries to get out of a box sandbox. Needs root, box on the PATH, and fakedns (see README).
 cd "$(dirname "$0")"; FAKE=${FAKEDNS:-/tmp/fakedns}; IMG=alpine:3.22; pass=0; fail=0
 ok(){ pass=$((pass+1)); echo "pass  $1"; }; no(){ fail=$((fail+1)); echo "FAIL  $1 -- $2"; }

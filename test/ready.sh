@@ -1,4 +1,5 @@
 #!/bin/bash
+[ -n "$BASH_VERSION" ] || exec bash "$0" "$@" # in other shells, the waits below never end
 # Ready sandboxes must behave like ordinary ones and never be used twice. Needs root and box on the PATH.
 IMG=alpine:3.22; PY=python:3.13-alpine; W=$(mktemp -d); pass=0; fail=0
 [ "$(box ready | cut -c1-10)" = "none ready" ] || { echo "there are ready sandboxes already; not touching them"; exit 2; }
