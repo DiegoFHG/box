@@ -30,7 +30,7 @@ func watch(args []string) error {
 		return fmt.Errorf("watcher: %w", err)
 	}
 	debug.SetMemoryLimit(64 << 20)
-	w := &watcher{out: bufio.NewWriterSize(os.NewFile(4, "history"), 256<<10), seen: map[string]int64{}, online: conf.Resolver != "", resolver: conf.Resolver, moved: conf.Moved}
+	w := &watcher{out: bufio.NewWriterSize(os.NewFile(4, "history"), 256<<10), seen: map[string]int64{}, online: conf.Resolver != "", resolver: conf.Resolver, moved: conf.Moved, files: conf.Files}
 	in := make(chan protocol.Event, 8192)
 	j := &judge{WatchConfig: conf, guard: os.NewFile(5, "guard"), in: in}
 	w.judge = j
@@ -90,6 +90,7 @@ type watcher struct {
 	used     int
 	skipped  uint64
 	online   bool
+	files    bool // --trace-files: keep ordinary opens, not only the suspicious ones
 	resolver string
 	moved    map[string]string
 	// Connections wait briefly here so that gVisor's half (which program) and the firewall's half
@@ -135,6 +136,8 @@ func (w *watcher) take(e protocol.Event) {
 			return
 		}
 		w.asked = append(w.asked, e)
+	case e.Type == "open" && !w.files:
+		return // opens are watched only to catch /proc/<pid>/mem; without --trace-files they are not kept
 	case e.Type == "firewall":
 		if a := w.moved[e.Addr]; a != "" {
 			e.Addr = a

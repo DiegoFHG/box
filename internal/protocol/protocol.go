@@ -71,6 +71,7 @@ type WatchConfig struct {
 	Loading  bool // report when the program first waits for its input
 	Session  bool // the first program is box's own, which runs all others
 	Held     bool // the first program is box's own waiting one, and the next is the user's
+	Files    bool // --trace-files: keep every open in the history, not only the suspicious ones
 }
 
 // Command is what box's own program inside receives.

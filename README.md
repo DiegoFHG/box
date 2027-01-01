@@ -330,7 +330,7 @@ Every run records program launches with their arguments, connection attempts wit
 ## What gets a run killed
 | Rule | Container | Function, or `--strict` |
 |---|---|---|
-| `ptrace`: trying to control or read another process | killed | killed |
+| `ptrace`: trying to control or read another process (`ptrace`, `process_vm_readv`/`writev`, or opening another process's `/proc/<pid>/mem`) | killed | killed |
 | `lost-events`: something could not be recorded | killed | killed, also when the history is full |
 | `launch-rate`: more than 100 programs in a second | recorded | killed; with `--json`, recorded |
 | Launching a program that is not on your list, or whose file was changed during the run (`--only-program PATH`) | killed | killed |
@@ -339,6 +339,7 @@ Every run records program launches with their arguments, connection attempts wit
 | The watcher stops, or does not respond for 5 seconds | killed | killed |
 
 - `--allow ptrace`, `--allow lost-events` or `--allow launch-rate` turns one rule off. Debuggers, `strace` and leak checkers need `--allow ptrace`.
+- The `ptrace` rule is a best-effort signal, not a wall. box catches the usual ways one process reaches another's memory, including opening `/proc/<pid>/mem`, but code set on hiding it can still reach a sibling it shares the sandbox with (for example by opening that file through a directory handle or a symlink, which gVisor does not resolve for box to see). This does no harm to isolation: every process in one run is the same code under one sandbox, and a run can never reach another run's processes or the server's. Different code belongs in different runs, each its own sandbox.
 - A single launch with more than about 200 KB of arguments and variables is too big to record, so it counts as `lost-events`.
 - With `--only-program`, list programs of the image; those in `/code` cannot be listed. Give the real file, not a link to it. In Alpine, `ls` and most others are `/bin/busybox`. The program you start yourself is not checked. The list limits which programs start, not what an allowed one does.
 - Killing takes under a millisecond, but it happens after the action. The isolation is what stops the action itself from doing harm.

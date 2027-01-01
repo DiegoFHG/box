@@ -46,9 +46,10 @@ func traceConfig(sock string, o *options.Options) []byte {
 	if o.Save != "" {
 		names = append(names, "syscall/read/enter", "syscall/sysno/19/enter", "syscall/sysno/233/enter", "syscall/sysno/7/enter") // readv, epoll_ctl and poll
 	}
-	if o.TraceFiles {
-		names = append(names, "syscall/open/enter", "syscall/openat/enter", "syscall/creat/enter")
-	}
+	// Opens are always watched: a cross-process /proc/<pid>/mem access is ptrace-equivalent control of
+	// another process, so it is caught here and killed like ptrace. Without --trace-files only those
+	// suspicious opens are kept in the history; the rest are dropped by the watcher.
+	names = append(names, "syscall/open/enter", "syscall/openat/enter", "syscall/creat/enter")
 	for _, n := range names {
 		points = append(points, point{n, who, nil})
 	}
@@ -94,7 +95,7 @@ func startWatcher(history, dir string, o *options.Options, n *network.Network, r
 	}
 	defer tell.Close()
 	files := []*os.File{listener, log, reports, tell}
-	conf := protocol.WatchConfig{Kill: o.Kill, Programs: o.Programs, Held: o.Held && o.Restore == "" || o.Work && !o.Session, Session: o.Session, Loading: o.Save != ""}
+	conf := protocol.WatchConfig{Kill: o.Kill, Programs: o.Programs, Held: o.Held && o.Restore == "" || o.Work && !o.Session, Session: o.Session, Loading: o.Save != "", Files: o.TraceFiles}
 	if n != nil {
 		fw, err := openFirewallLog(n.LogGroup())
 		if err != nil {

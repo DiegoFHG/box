@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"regexp"
+	"strconv"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -194,7 +196,26 @@ func decode(kind uint16, b []byte) (e protocol.Event, ok bool, err error) {
 	if kind == msgRaw && (e.Name == "" || e.Count == uint64(uint32(e.PID))) {
 		ok = false // reading its own memory is harmless
 	}
+	// Opening another process's /proc/<pid>/mem is ptrace-equivalent control. Treat it like ptrace, so the
+	// same rule kills the run and records it. Reading one's own memory (/proc/self/mem, or one's own pid) is fine.
+	if kind == msgOpen && procMemTarget(e.Path, e.PID) {
+		e.Type = "ptrace"
+	}
 	return e, ok, err
+}
+
+// procMemRule matches /proc/<pid>/mem and /proc/<pid>/task/<tid>/mem, capturing the process's pid.
+var procMemRule = regexp.MustCompile(`^/proc/(\d+)(?:/task/\d+)?/mem$`)
+
+// procMemTarget tells whether this path reaches another process's memory. Paths through /proc/self or
+// /proc/thread-self, and one's own pid, are one's own memory and are left alone.
+func procMemTarget(path string, caller int32) bool {
+	m := procMemRule.FindStringSubmatch(path)
+	if m == nil {
+		return false
+	}
+	pid, err := strconv.Atoi(m[1])
+	return err == nil && int32(pid) != caller
 }
 
 func fields(b []byte, f func(n protowire.Number, v uint64, b []byte) error) error {
