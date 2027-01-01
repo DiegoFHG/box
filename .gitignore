@@ -1,4 +1,6 @@
 # Built by build.sh
 internal/parts/helper.bin
 internal/parts/helper.sum
+box-linux-amd64
+box-linux-amd64-mcp
 __pycache__/
