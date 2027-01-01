@@ -5,6 +5,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -343,6 +345,9 @@ func Run(o *options.Options) (code int, err error) {
 	if err != nil {
 		return 125, fmt.Errorf("start sandbox: %w", err)
 	}
+	if err := noDumps(int(task.Pid())); err != nil {
+		return 125, err
+	}
 	done, err := task.Wait(ctx)
 	if err != nil {
 		return 125, err
@@ -656,6 +661,40 @@ func secondStage(ctx context.Context, pid int) {
 			return
 		}
 	}
+}
+
+// noDumps keeps Linux from saving the memory of gVisor and its helpers when one of them is stopped for doing something it
+// never should. That memory holds everything the program had. Many servers send it to a program that keeps it on disk, such as
+// systemd-coredump, and reading it all can also fill the sandbox's memory limit, which hides why gVisor was stopped.
+// Such programs get it even with a limit of 0. Only a limit of 1 turns that off, see core(5).
+func noDumps(sandbox int) error {
+	limit := &unix.Rlimit{Cur: 1, Max: 1}
+	if err := unix.Prlimit(sandbox, unix.RLIMIT_CORE, limit, nil); err != nil && err != unix.ESRCH { // if it is gone, the start says why
+		return fmt.Errorf("turn off memory dumps: %w", err)
+	}
+	// Then the rest: the shim that started gVisor, and all below it. Parents come first, because whatever they start later inherits it.
+	first := sandbox
+	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", sandbox)); err == nil {
+		after := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
+		if name, err := os.ReadFile("/proc/" + after[1] + "/comm"); err == nil && strings.HasPrefix(string(name), "containerd-shim") {
+			first, _ = strconv.Atoi(after[1])
+		}
+	}
+	for todo := []int{first}; len(todo) > 0; todo = todo[1:] {
+		if err := unix.Prlimit(todo[0], unix.RLIMIT_CORE, limit, nil); err != nil && err != unix.ESRCH {
+			return fmt.Errorf("turn off memory dumps: %w", err)
+		}
+		children, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/children", todo[0]))
+		for _, c := range children {
+			b, _ := os.ReadFile(c)
+			for _, pid := range strings.Fields(string(b)) {
+				if n, err := strconv.Atoi(pid); err == nil {
+					todo = append(todo, n)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // gone tells whether the sandbox has ended. It can do so by itself just when box wants to stop it.

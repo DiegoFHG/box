@@ -39,6 +39,7 @@ for x in "/" "/proc" "/var/lib/box" "$C/app.py" "$W/none" "$C/in"; do box run --
 echo "-- closed to the server"
 box run --time 20s --net internet --code $C $PY sleep 9 & P=$!; sleep 1.5; p=$(pgrep -f runsc-sandbox | head -1)
 is "gVisor itself is nobody on the server too" "$(awk '/^Uid|^Gid/{print $2,$3,$4,$5}/^Cap(Prm|Eff|Bnd)/{print $2+0}' /proc/$p/status | xargs)" "65534 65534 65534 65534 65534 65534 65534 65534 0 0 0"
+is "Linux never saves its memory to disk" "$(for q in $(pgrep -P $(awk '{print $4}' /proc/$p/stat)) $(pgrep -P $p); do awk '/core file/{print $5,$6}' /proc/$q/limits; done | sort -u)" "1 1"
 is "no process that opens files for it" "$(pgrep -fc runsc-gofer)" 0
 ls -l /proc/$p/fd | grep -oE '> /.*' | grep -v '/dev/null\|memfd' | sort >$W/fds; [ $(wc -l <$W/fds) = 4 ] && [ $(grep -cE '/var/lib/box/(packed|code|parts)|/run/box/runs/[0-9a-f]+/files' $W/fds) = 4 ] && ok "gVisor holds only the four packed files" || no "open files" "$(cat $W/fds)"
 kill $P; wait $P

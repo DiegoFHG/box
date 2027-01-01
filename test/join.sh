@@ -29,7 +29,7 @@ while True: d,a=u.recvfrom(999); u.sendto(b"udp-"+d,a)'
 srv(){ n=$1; shift; box run --container -d --name $N-$n "$@" $PY python3 -c "$serve" >/dev/null || no "start $n" ""; }
 ready(){ for i in $(seq 80); do box logs $1 2>/dev/null | grep -q "$2" && return; sleep .1; done; }
 addr(){ iptables -S | sed -n "s/^-A BOX-$(box ps | awk "\$2==\"$1\"{print \$1}") ! -s \([0-9.]*\)\/32.*/\1/p"; }
-box run --container $PY true
+box run --container $PY true; box run --container alpine:3.22 true
 
 echo "-- an app and its database"
 box run --container --user postgres -d --name $N-db --join $N-app -e POSTGRES_PASSWORD=pw $PG >/dev/null & srv a --join $N-app & srv other --join $N-else & srv alone --net internet & srv strict --strict --time 60s --join $N-app & wait $(jobs -p | grep -v "^$H$")

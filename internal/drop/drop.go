@@ -17,8 +17,8 @@ import (
 
 // Privileges leaves the process with an empty folder, a user of its own, at most this many open files, and the capabilities named.
 func Privileges(files uint64, caps ...int) error {
-	id := 1_900_000_000 + rand.IntN(1<<24) // nobody else's user, so no other process can touch it
-	for what, max := range map[int]uint64{unix.RLIMIT_NOFILE: files, unix.RLIMIT_FSIZE: 2 * (protocol.MaxHistory + protocol.MaxLookups), unix.RLIMIT_CORE: 0} {
+	id := 1_900_000_000 + rand.IntN(1<<24)                                                                                                                      // nobody else's user, so no other process can touch it
+	for what, max := range map[int]uint64{unix.RLIMIT_NOFILE: files, unix.RLIMIT_FSIZE: 2 * (protocol.MaxHistory + protocol.MaxLookups), unix.RLIMIT_CORE: 1} { // with 0, its memory could still be dumped to a program
 		if err := unix.Setrlimit(what, &unix.Rlimit{Cur: max, Max: max}); err != nil {
 			return err
 		}

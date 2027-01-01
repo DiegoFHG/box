@@ -11,7 +11,8 @@ python3 -I -m http.server 8099 -d "$W" >/dev/null 2>&1 & H=$!
 trap 'kill $F $H 2>/dev/null; rm -rf "$W" "$MARK"' EXIT; sleep .7
 HOSTIP=$(hostname -I | awk '{print $1}')
 # t LABEL URL prints LABEL=open when a connection is made, LABEL=closed otherwise
-T='t(){ o=$(wget -qO- -T2 "http://$2/" 2>&1) && echo "$1=open" || case "$o" in *"server returned"*) echo "$1=open";; *) echo "$1=closed";; esac; }; '
+# Any answer counts as open, also one that leads on to an https address.
+T='t(){ o=$(wget -SqO- -T2 "http://$2/" 2>&1) && echo "$1=open" || case "$o" in *"server returned"*|*"HTTP/1."*) echo "$1=open";; *) echo "$1=closed";; esac; }; '
 
 echo "-- network off"
 r=$(box run --container $IMG sh -c "$T"'t pub 1.1.1.1 & t meta 169.254.169.254 & t host '"$HOSTIP"':8099 & wait; ls /sys/class/net | tr "\n" ,')
