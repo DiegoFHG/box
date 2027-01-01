@@ -189,13 +189,14 @@ What a program prints can hold text meant to mislead the AI, for example if the 
     box run --container -it python:3.13-alpine python3
     box run --container --strict --time 5s python:3.13-alpine python3 -c 'print(1)'
 
-Use `--container` for programs that need to write files, or take `-p`, `-v`, `--join` or `--disk`. gVisor then uses a helper process on the server that opens the sandbox's files.
+Use `--container` for programs that need to write files, or take `-p`, `-v`, `--join` or `--disk`. gVisor then uses a helper process on the server that opens the sandbox's files. Plain `--container` runs gVisor's sandbox process as root to do this; `--strict` keeps that process as nobody and leaves only the file helper privileged, so untrusted code in a container should use `--strict` (or just run as a function, which never needs root on the server).
 
 | | Function | `--container` | `--container --strict` |
 |---|---|---|---|
 | Memory, CPUs, processes | 512 MB, 1, 256 | 1 GB, 2, 1024 | 512 MB, 1, 256 |
 | Time limit | 10 s | none | 10 s |
 | User | nobody, no privileges | the image's own, never root; no privileges | nobody, no privileges |
+| gVisor on the server | nobody, no privileges | root, to open the sandbox's files | nobody; only a small file helper stays privileged |
 | Files | read-only, `/tmp` in memory | writable, thrown away afterwards | read-only, `/tmp` in memory |
 | Server folders, ports, joined networks | never | with `-v`, `-p`, `--join` | ports and networks only |
 

@@ -46,8 +46,12 @@ func writeFiles(dir, id string, o *options.Options, n *network.Network) error {
 	launcher := filepath.Join(launcherDir, id)
 	script := fmt.Sprintf("#!/bin/sh\nexec '%s' --platform=systrap --network=sandbox --net-raw=false --host-uds=none --overlay2=%s --pod-init-config='%s' \"$@\"\n",
 		filepath.Join(gvisorDir(), "runsc"), overlay, filepath.Join(dir, "trace.json"))
-	if !o.Container {
-		// Nothing has to be opened on the server later, so gVisor itself can do without root there.
+	if !o.Container || o.Strict {
+		// With direct file access off, gVisor opens nothing on the server itself, so it drops the
+		// sentry (the process that runs the sandbox's syscalls) to nobody with no capabilities. A
+		// function never needs it, so it is always off there. A container in --strict gets the same:
+		// the one process that handles untrusted syscalls no longer runs as root, at the cost of
+		// slower host-file access. The gofer still runs privileged to read the container's rootfs.
 		script = strings.Replace(script, " --platform", " --directfs=false --platform", 1)
 	}
 	if o.Restore != "" {
