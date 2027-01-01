@@ -133,24 +133,24 @@ func (j *judge) event(e protocol.Event) {
 		j.Held, e.First, e.By = false, true, ""
 	}
 	r := j.broken(e)
-	if r != protocol.RuleNone && j.Kill[r] {
-		j.kill(r, e) // first, because every microsecond counts
-	}
+	killed := r != protocol.RuleNone && j.Kill[r] && j.kill(r) // first, because every microsecond counts
 	j.in <- e
+	if killed { // from here, so that it is there before the watcher hears that the sandbox ended
+		j.in <- protocol.Event{Time: time.Now().UnixNano(), Type: "kill", PID: e.PID, By: e.By, Path: e.Path, Result: protocol.RuleText[r]}
+	}
 	if r == protocol.RuleRate && !j.Kill[r] && e.Time-j.warned > int64(time.Second) {
 		j.warned = e.Time
 		j.in <- protocol.Event{Time: e.Time, Type: "alert", Result: protocol.RuleText[r]}
 	}
 }
 
-func (j *judge) kill(r protocol.Rule, e protocol.Event) {
+// kill tells the guard, and returns whether this was the first time.
+func (j *judge) kill(r protocol.Rule) bool {
 	if !j.sent.CompareAndSwap(false, true) {
-		return
+		return false
 	}
 	j.guard.Write([]byte{byte(r)})
-	go func() {
-		j.in <- protocol.Event{Time: time.Now().UnixNano(), Type: "kill", PID: e.PID, By: e.By, Path: e.Path, Result: protocol.RuleText[r]}
-	}()
+	return true
 }
 
 func (j *judge) broken(e protocol.Event) protocol.Rule {

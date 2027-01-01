@@ -113,7 +113,7 @@ func (w *watcher) write(e protocol.Event) {
 	if w.used += len(b) + 1; w.used >= protocol.MaxHistory {
 		w.skipped++
 		if w.judge.Kill[protocol.RuleFull] {
-			w.judge.kill(protocol.RuleFull, protocol.Event{})
+			w.judge.kill(protocol.RuleFull) // the end of the run names the rule, as the history has no room left
 		}
 		b, _ = json.Marshal(protocol.Event{Time: e.Time, Type: "full", Name: "events"})
 	}
