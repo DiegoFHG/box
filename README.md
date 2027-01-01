@@ -428,7 +428,7 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
     ./release.sh v0.0.0-test && sudo ./test/install.sh dist       # the install command, about 35 s; changes the server it runs on
 
 ## Making a release
-Push a tag such as `v0.1.0`. GitHub then builds the downloads, installs them on clean machines, and publishes them if all of that works (`.github/workflows/release.yml`). `./release.sh VERSION` makes the same files here.
+Push a tag such as `v0.1.0`, or publish a release with a new tag on GitHub's release page. GitHub then builds the downloads, installs them on clean machines, and adds them to the release if all of that works, after about three minutes (`.github/workflows/release.yml`). `./release.sh VERSION` makes the same files here.
 
 For a newer gVisor or containerd, change its version and checksum at the top of `internal/setup/setup.go`.
 
