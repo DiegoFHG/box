@@ -16,5 +16,6 @@ fi
 for part in helper memory fresh; do
 	sha256sum <$parts/$part.bin | cut -c1-16 >$parts/$part.sum
 done
-go build -trimpath -ldflags='-s -w' -o "${1:-/usr/local/bin/box}" ./cmd/box
+version=${BOX_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo unknown)}
+go build -trimpath -ldflags="-s -w -X main.version=$version" -o "${1:-/usr/local/bin/box}" ./cmd/box
 go build -trimpath -ldflags='-s -w' -o "${1:-/usr/local/bin/box}-mcp" ./cmd/box-mcp

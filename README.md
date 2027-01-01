@@ -4,12 +4,29 @@ Runs untrusted code inside gVisor, quickly and closed off from the server. No vi
 
 **Experimental.** Nobody outside the project has reviewed its security yet. Do not rely on it alone for hostile code.
 
-## What it needs
-- Linux on x86-64, root, `iptables` with NFLOG support (standard in most kernels)
-- containerd 2.x running at `/run/containerd/containerd.sock` (or set `BOX_CONTAINERD`)
-- gVisor release 20261130 or later, with `runsc` in `/opt/box/gvisor` (or set `BOX_GVISOR_DIR`)
+## Install
+    curl -fsSL https://github.com/DiegoFHG/box/releases/latest/download/install.sh | sudo sh
+    sudo box run alpine:3.22 echo hello
 
-Build with `./build.sh`, which installs `/usr/local/bin/box` and `/usr/local/bin/box-mcp`, then run `box check`. box carries a small helper program inside itself and puts it in `/var/lib/box/helper`.
+It needs Linux on x86-64 with systemd, such as a cloud server with a current Ubuntu or Debian. Run the same command again to update.
+
+What it does, so that you need not guess:
+- It puts `box` and `box-mcp` in `/usr/local/bin`, after checking them against the checksum in the script.
+- It then runs `box setup`, which downloads gVisor from its makers and checks it too. gVisor goes to `/opt/box`. One that is already there and newer stays.
+- If a containerd 2.x is running, for example the one of a current Docker, box uses that. Otherwise box gets a containerd of its own, as the service `box-containerd`, and leaves any older one alone.
+- It installs `iptables` with the system's package manager if that is missing.
+
+Sandboxes that run during an update go on with the version of gVisor they started with.
+
+To read the script first, download it instead of passing it to `sh`. For one exact version, take `install.sh` from that version on the [releases page](https://github.com/DiegoFHG/box/releases).
+
+**By hand.** `./build.sh` builds box with Go and installs it, and `sudo box setup` does the rest. To provide everything yourself, skip `box setup`: box needs root, `iptables` with NFLOG support (standard in most kernels), containerd 2.x at `/run/containerd/containerd.sock` (or set `BOX_CONTAINERD`), and gVisor release 20261130 or later in `/opt/box/gvisor` (or set `BOX_GVISOR_DIR`). `box check` shows what is missing. box carries a small helper program inside itself and puts it in `/var/lib/box/helper`.
+
+**Remove it.** End what is still running with `box stop` and `box ready --stop` first. This also deletes your images, histories and [secrets](#secrets):
+
+    sudo systemctl disable --now box-containerd      # only if box has its own
+    sudo rm -rf /opt/box /var/lib/box /var/lib/box-containerd /etc/box /etc/systemd/system/box-containerd.service
+    sudo rm -rf /usr/local/bin/box /usr/local/bin/box-mcp /usr/local/share/doc/box
 
 ## Functions
     box run --code ./my-function python:3.13-slim python3 app.py
@@ -378,6 +395,7 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
 | `internal/network` | links, firewall, name lookups and joined networks |
 | `internal/options` | the command line and policy files |
 | `internal/secrets` | the keys, and the process that puts them into requests |
+| `internal/setup` | `box setup`: which gVisor and containerd box installs, and how |
 | `internal/drop` | how the helper processes give up their rights |
 | `internal/history` | the record of what each run did |
 | `internal/state` | which process owns which run |
@@ -406,6 +424,13 @@ Exit codes: the program's own, 123 killed by a rule, 124 out of time, 125 box fa
     ./test/images.sh ""; ./test/images.sh --container             # six popular images
 
 `attack.sh` needs outgoing access to 1.1.1.1 on port 80.
+
+    ./release.sh v0.0.0-test && sudo ./test/install.sh dist       # the install command, about 35 s; changes the server it runs on
+
+## Making a release
+Push a tag such as `v0.1.0`. GitHub then builds the downloads, installs them on clean machines, and publishes them if all of that works (`.github/workflows/release.yml`). `./release.sh VERSION` makes the same files here.
+
+For a newer gVisor or containerd, change its version and checksum at the top of `internal/setup/setup.go`.
 
 ## License
 Copyright (C) 2026 DiegoFHG
