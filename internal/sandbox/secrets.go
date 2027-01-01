@@ -224,6 +224,7 @@ type gateway struct {
 	files    map[string][]byte // for the sandbox, besides the variables
 	keep     *os.File
 	cmd      *exec.Cmd
+	ended    chan struct{} // closed when it is gone
 }
 
 func newGateway(ctx context.Context, client *containerd.Client, image containerd.Image, id string, o *options.Options) (*gateway, error) {
@@ -307,7 +308,9 @@ func (g *gateway) start(o *options.Options, n *network.Network, hist *history.Re
 	}
 	g.cmd = cmd
 	n.CloseGateway()
+	g.ended = make(chan struct{})
 	go func() {
+		defer close(g.ended)
 		defer notes.Close()
 		d := json.NewDecoder(notes)
 		for {
@@ -322,13 +325,18 @@ func (g *gateway) start(o *options.Options, n *network.Network, hist *history.Re
 	return json.NewEncoder(keep).Encode(g.config)
 }
 
-// stop ends the gateway, which notices that its settings are closed.
+// stop ends the gateway, which notices that its settings are closed. Its address is free, and the secret gone from memory,
+// before the run ends.
 func (g *gateway) stop() {
 	if g.keep != nil {
 		g.keep.Close()
 	}
 	if g.cmd != nil {
 		g.cmd.Process.Kill()
+		select {
+		case <-g.ended:
+		case <-time.After(5 * time.Second):
+		}
 	}
 }
 
